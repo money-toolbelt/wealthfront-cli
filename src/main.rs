@@ -29,7 +29,7 @@ use commands::Ctx;
 use config::ConfigCmd;
 
 const BIN: &str = "wfr";
-const REPO: &str = "piekstra/wealthfront-cli";
+const REPO: &str = "money-toolbelt/wealthfront-cli";
 
 #[derive(Parser, Debug)]
 #[command(name = BIN, version, about, long_about = None)]

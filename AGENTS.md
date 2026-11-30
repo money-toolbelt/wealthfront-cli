@@ -290,7 +290,7 @@ clippy, tests and the smoke run (`make verify`). `security` runs `cargo audit`,
 which reads the whole lockfile, including entries behind features wfr does not
 enable. It also runs `cargo deny check` against `deny.toml`, and gitleaks over
 the full history. The tool versions are pinned (cargo-audit 0.22.2, cargo-deny
-0.20.2, and gitleaks 8.24.3 by SHA-256). Mirror both jobs locally before
+0.22.2, and gitleaks 8.24.3 by SHA-256). Mirror both jobs locally before
 pushing: `make verify`, `cargo audit` and `cargo deny check`. Fix an advisory
 with a minimal `cargo update -p <crate> --precise <version>`, in its own
 commit.
