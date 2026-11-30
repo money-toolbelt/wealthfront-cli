@@ -365,8 +365,9 @@ fn skip_path(rel: &str) -> bool {
 fn assert_clean(raw: &str, name: &str) {
     for line in raw.lines() {
         // URLs legitimately carry long numeric ids (help-centre article
-        // numbers), so they are excluded before the numeric checks.
-        let scrubbed = strip_urls(line);
+        // numbers), and pinned actions and checksums carry hex digests, so
+        // both are excluded before the numeric checks.
+        let scrubbed = mask_hex_digests(&strip_urls(line));
         assert!(
             !phone_or_ssn_like(&scrubbed),
             "{name}: line looks like it carries a phone number or SSN: {line:?}"
@@ -391,6 +392,29 @@ fn strip_urls(line: &str) -> String {
         .filter(|t| !t.contains("://") && !t.starts_with("www.") && !t.contains("](http"))
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// Replaces each run of exactly 40 or 64 lowercase hex characters (a commit
+/// SHA or a SHA-256) with `x`s, so its decimal stretches are not read as
+/// account numbers.
+fn mask_hex_digests(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut run = String::new();
+    for c in line.chars().chain(std::iter::once('\n')) {
+        if matches!(c, '0'..='9' | 'a'..='f') {
+            run.push(c);
+            continue;
+        }
+        if matches!(run.len(), 40 | 64) {
+            out.push_str(&"x".repeat(run.len()));
+        } else {
+            out.push_str(&run);
+        }
+        run.clear();
+        out.push(c);
+    }
+    out.pop();
+    out
 }
 
 /// Email-looking tokens: a `@` with non-space either side and a dot after.
@@ -498,6 +522,16 @@ mod selftests {
                 "see https://x.test/articles/211004563-Two-Factor"
             )),
             "help-centre article ids in URLs are not account numbers"
+        );
+        assert!(
+            !long_digit_run(&mask_hex_digests(
+                "- uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2"
+            )),
+            "a pinned action's commit SHA is not an account number"
+        );
+        assert!(
+            long_digit_run(&mask_hex_digests("acct 1234567890 ref abc")),
+            "a digit run outside a 40/64-char hex digest is still caught"
         );
     }
 
