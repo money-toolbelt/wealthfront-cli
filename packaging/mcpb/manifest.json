@@ -11,11 +11,11 @@
   },
   "repository": {
     "type": "git",
-    "url": "https://github.com/piekstra/wealthfront-cli"
+    "url": "https://github.com/money-toolbelt/wealthfront-cli"
   },
-  "homepage": "https://github.com/piekstra/wealthfront-cli",
-  "documentation": "https://github.com/piekstra/wealthfront-cli#use-with-claude",
-  "support": "https://github.com/piekstra/wealthfront-cli/issues",
+  "homepage": "https://github.com/money-toolbelt/wealthfront-cli",
+  "documentation": "https://github.com/money-toolbelt/wealthfront-cli#use-with-claude",
+  "support": "https://github.com/money-toolbelt/wealthfront-cli/issues",
   "license": "MIT",
   "keywords": ["wealthfront", "cash account", "investing", "finance", "read-only"],
   "server": {

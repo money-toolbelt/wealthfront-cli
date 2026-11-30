@@ -34,7 +34,7 @@ If you want Wealthfront data with no login at all, `import csv` today (and see
 ## Install
 
 ```sh
-cargo install --git https://github.com/piekstra/wealthfront-cli --locked
+cargo install --git https://github.com/money-toolbelt/wealthfront-cli --locked
 # or, from a clone:
 make install
 ```
@@ -190,7 +190,7 @@ $ claude mcp add wealthfront -- wfr mcp
 ```
 
 **Claude Desktop.** Download `wfr-<version>.mcpb` from the
-[latest release](https://github.com/piekstra/wealthfront-cli/releases/latest)
+[latest release](https://github.com/money-toolbelt/wealthfront-cli/releases/latest)
 and open it. It asks for nothing: the bundled `wfr` reads the session your
 installed `wfr` stored. On macOS the bundled binary is a different program
 to the keychain, so its first call raises a keychain prompt for the
