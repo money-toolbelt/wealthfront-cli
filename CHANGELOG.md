@@ -1,5 +1,21 @@
 # Changelog
 
+## v0.3.5 — 2026-12-30
+
+Built on cli-common v0.60.0.
+
+- On macOS `self-update` re-signs the build it installs with the Apple Development identity when
+  the keychain has one, else `pk-cli-codesign`, as `make install` does.
+- **A keychain read without a terminal no longer waits for ever.** It ends after 60 seconds with
+  exit 3 (`key_not_read`). Do not run the command again at once, since each run raises another
+  dialog: answer the dialog, or run the command at the screen and choose Always Allow.
+  `WFR_KEYCHAIN_WAIT` sets another wait in seconds, `0` for none. A keychain write or delete still
+  waits for the dialog.
+- An MCP tool stopped by that dialog asks for the dialog to be answered, not for a new sign-in.
+- A process that cannot reach the keychain (one that outlived its login session) is exit 5
+  (`keychain_unreachable`), where it read as logged out.
+- A failed browser sign-in or logout keeps the keychain's reason in `--json`.
+
 ## v0.3.4 — 2026-11-03
 
 Built on cli-common v0.27.0.

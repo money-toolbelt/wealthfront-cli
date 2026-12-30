@@ -70,6 +70,13 @@ value — and a macOS keychain approval dialog (raised, e.g., when a
 indefinitely, invisible to a non-TTY shell. No output and no SMS both fit: the
 hang precedes the network.
 
+> **Since v0.3.5** (cli-common v0.60.0), a keychain **read** from a process
+> without a terminal is bounded: it waits at most 60 s, then exits 3
+> (`key_not_read`), and `WFR_KEYCHAIN_WAIT` sets another wait in seconds (`0` for
+> none). A keychain **write** or delete is not bounded and still waits for the
+> dialog, so the hardening below still applies. `self-update` now re-signs the
+> build it installs the way `make install` does.
+
 Hardening (all offline-tested against a loopback fake server; `WFR_BASE_URL` is
 the loopback-**only** test seam — validated with a real URL parser, and userinfo
 is refused outright, so ambient env can never redirect a credential-bearing POST
@@ -99,8 +106,9 @@ by spoofing the authority, e.g. `http://127.0.0.1:1@evil.example.com`):
 
 If a headless run ever stalls again, the last stderr line now names the phase;
 a stall on a keychain line is the macOS approval dialog — run once from a real
-terminal session and click Always Allow, or re-sign via `make install` (the
-stable `pk-cli-codesign` identity keeps the grant).
+terminal session and click Always Allow, or re-sign via `make install` (its
+stable identity, Apple Development when the keychain has one, else
+`pk-cli-codesign`, keeps the grant).
 
 ---
 
@@ -494,7 +502,7 @@ sum. It introduces no new endpoint:
 **Status.** The flow was VERIFIED-LIVE on 2026-08-18 with a Chrome capture
 embedded in this repo. It now runs on cli-common's shared `pk-cli-browser` crate
 ([cli-common DESIGN.md
-§2.2](https://github.com/piekstra/cli-common/blob/v0.27.0/DESIGN.md)), which
+§2.2](https://github.com/piekstra/cli-common/blob/v0.60.0/DESIGN.md)), which
 makes the same reads and stores the same session. That build is UNVERIFIED-LIVE
 until the owner's next sign-in through it.
 

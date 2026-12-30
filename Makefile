@@ -61,15 +61,17 @@ smoke: release
 
 verify: fmt-check lint test smoke
 
-# Debug build re-signed with the same stable pk-cli-codesign identity, so the
-# dev loop doesn't re-prompt either (see cli-common/scripts).
+# Debug build re-signed with the same identity as `install`, so the dev loop
+# doesn't re-prompt either (see cli-common/scripts).
 dev: SIGN_TARGET = target/debug/$(BIN)
 dev:
 	cargo build
 	@$(SIGN)
 
-# Shared re-signing step. No-ops with a note when the helper or identity is
-# absent (CI, Linux, a fresh machine that hasn't run setup-dev-signing.sh).
+# Shared re-signing step: dev-sign.sh signs with an Apple Development identity
+# when the keychain has one, else pk-cli-codesign (setup-dev-signing.sh). No-ops
+# with a note when the helper or both identities are absent (CI, Linux, a fresh
+# machine).
 define SIGN
 if [ -x "$$HOME/Dev/cli-common/scripts/dev-sign.sh" ]; then \
 	"$$HOME/Dev/cli-common/scripts/dev-sign.sh" "$(SIGN_TARGET)"; \

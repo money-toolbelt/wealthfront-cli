@@ -6,7 +6,7 @@ Canonical guide for humans and agents. `CLAUDE.md` points here.
 
 A [piekstra CLI family](https://github.com/piekstra/cli-common) member
 (`piekstra-cli/1`) for Wealthfront. Rust, clap-derive, `pk-cli-*` crates pinned
-to tag **v0.27.0**. Binary is `wfr`; crate is `wealthfront-cli`.
+to tag **v0.60.0**. Binary is `wfr`; crate is `wealthfront-cli`.
 
 **Read-only.** Nothing here moves money or mutates the account. If that ever
 changes, the claim in README, SECURITY.md and this file must change in the
@@ -254,17 +254,22 @@ tree. A live session cookie or a pre-signed URL is a working credential, and
 `cargo install` ad-hoc signs, minting a new code identity each time, and macOS
 scopes keychain "Always Allow" grants to that identity — so every reinstall
 silently revokes the grant and the next run prompts again. `make install` and
-`make dev` re-sign with the stable shared identity from
-`cli-common/scripts/dev-sign.sh`. Verify with `codesign -dv $(which wfr)`:
-you want `pk-cli-codesign`, not `Signature=adhoc`. **`self-update` installs the
-release asset, which is NOT dev-signed** — after it, re-run `make install` or
-expect keychain prompts.
+`make dev` re-sign with `cli-common/scripts/dev-sign.sh`: the Apple Development
+identity when the keychain has one, else the self-signed `pk-cli-codesign`.
+Verify with `codesign -dv $(which wfr)`: you want `Apple Development` or
+`pk-cli-codesign` as the authority, not `Signature=adhoc`. `self-update` re-signs
+the build it installs the same way (cli-common v0.60.0), so an update keeps the
+identity `make install` gave it.
 
-**The headless manifestation is an infinite silent hang, not a prompt.** A
-keychain approval dialog raised for a process spawned from a non-TTY shell
-blocks with no terminal output at all (the 2026-09-01 login hang: 5+ minutes,
-no output, no SMS — killed; `docs/api.md`, 2026-09-01 follow-up). `auth login`
-therefore (a) performs **no pre-network keychain read at all** on a headless
+**The headless manifestation is a silent wait, not a prompt.** A keychain
+approval dialog raised for a process spawned from a non-TTY shell blocks with no
+terminal output at all (the 2026-09-01 login hang: 5+ minutes, no output, no
+SMS — killed; `docs/api.md`, 2026-09-01 follow-up). Before v0.3.5 a keychain
+read could wait for ever. From v0.3.5 (cli-common v0.60.0) a **read** without a
+terminal waits at most 60 s, then exits 3 (`key_not_read`); `WFR_KEYCHAIN_WAIT`
+sets another wait in seconds, `0` for none. A **write** or a delete still waits
+for the dialog with no bound. So the login-flow rules stand: `auth login`
+(a) performs **no pre-network keychain read at all** on a headless
 run — neither the stored password nor device trust — where "headless" is
 `--stdin`, `--from-env`, `--overwrite`, or a piped (non-TTY) stdin with no
 flags, (b) announces every keychain access on stderr *before* making it, so the

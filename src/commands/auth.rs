@@ -551,7 +551,9 @@ fn with_note(err: CliError, note: &str) -> CliError {
     })
 }
 
-/// The same kind of error, so the same exit code, with its message rewritten.
+/// The same kind of error, so the same exit code, with its message rewritten. A
+/// typed reason and a remedy kept apart stay, so `--json` still names the cause
+/// (a keychain read the dialog refused is `key_not_read`, not a plain failure).
 fn rewording(err: CliError, reword: impl FnOnce(String) -> String) -> CliError {
     match err {
         CliError::Usage(m) => CliError::Usage(reword(m)),
@@ -561,7 +563,18 @@ fn rewording(err: CliError, reword: impl FnOnce(String) -> String) -> CliError {
         CliError::ConfirmationRequired(m) => CliError::ConfirmationRequired(reword(m)),
         CliError::Keychain(m) => CliError::Keychain(reword(m)),
         CliError::Other(m) => CliError::Other(reword(m)),
-        detailed @ CliError::Detailed(_) => rewording(detailed.into_base(), reword),
+        detailed @ CliError::Detailed(_) => {
+            let reason = detailed.reason();
+            let remedy = detailed.remedy().map(str::to_string);
+            let mut out = rewording(detailed.into_base(), reword);
+            if let Some(reason) = reason {
+                out = out.because(reason);
+            }
+            if let Some(remedy) = remedy {
+                out = out.with_remedy(remedy);
+            }
+            out
+        }
     }
 }
 
@@ -801,10 +814,14 @@ fn run_logout(
     // The message covers every failure, so it must not open with the kind of the
     // first. `Keychain` and `Other`, all a real logout produces, both exit 1, so
     // the plain one keeps the code; the others with a code of their own keep it,
-    // and their kind.
-    Err(match first {
-        CliError::Keychain(_) | CliError::Other(_) => CliError::Other(message),
-        other => rewording(other, |_| message),
+    // and their kind. A typed reason stays either way; the keychain's typed ones
+    // come as detail since cli-common v0.56, so the kind is read under it.
+    Err(match first.base() {
+        CliError::Keychain(_) | CliError::Other(_) => match first.reason() {
+            Some(reason) => CliError::Other(message).because(reason),
+            None => CliError::Other(message),
+        },
+        _ => rewording(first, |_| message),
     })
 }
 
@@ -824,8 +841,27 @@ mod tests {
     use super::*;
     use crate::loopback;
     use pk_cli_browser::JarCookie;
+    use pk_cli_core::Reason;
     use serde_json::json;
     use std::time::Duration;
+
+    /// A rewritten message keeps the kind, the reason and the remedy: a keychain
+    /// read refused at sign-in still says `key_not_read` and what to do.
+    #[test]
+    fn a_rewritten_error_keeps_its_reason_and_remedy() {
+        let refused = CliError::Keychain("reading credential: denied".into())
+            .because(Reason::KeyNotRead)
+            .with_remedy("answer the dialog");
+        let noted = with_note(refused, "the browser profile was kept");
+        assert_eq!(noted.exit_code(), 1);
+        assert!(matches!(noted.base(), CliError::Keychain(_)), "{noted:?}");
+        assert_eq!(noted.reason(), Some(Reason::KeyNotRead));
+        assert_eq!(noted.remedy(), Some("answer the dialog"));
+        assert_eq!(
+            noted.message(),
+            "reading credential: denied. the browser profile was kept"
+        );
+    }
 
     /// A temp dir standing in for the per-user data dir, and the profile
     /// `forget_profile_in` looks for under it.
@@ -1002,6 +1038,30 @@ mod tests {
              is set, so the real browser profile was left in place. Once that is fixed, run \
              `wfr auth logout` again to finish."
         );
+    }
+
+    /// A keychain failure with a typed reason is still the plain exit 1 that
+    /// opens on the whole message, and `--json` still names its reason.
+    #[test]
+    fn a_keychain_step_with_a_reason_is_plain_and_keeps_the_reason() {
+        let steps: Vec<LogoutStep<'_>> = vec![(
+            "the session",
+            Box::new(|| Err(CliError::Keychain("dummy".into()).because(Reason::KeyNotRead))),
+        )];
+        let err = run_logout(
+            false,
+            true,
+            false,
+            steps,
+            || -> Result<bool, BrowserError> {
+                panic!("the real profile must not be removed under a service override")
+            },
+        )
+        .unwrap_err();
+        assert_eq!(err.exit_code(), 1);
+        assert!(matches!(err.base(), CliError::Other(_)), "{err:?}");
+        assert_eq!(err.reason(), Some(Reason::KeyNotRead));
+        assert!(err.message().starts_with("logout is incomplete."), "{err}");
     }
 
     /// A store for the config at `path`, and a credential store that the tests
