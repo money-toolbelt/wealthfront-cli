@@ -12,8 +12,8 @@ ignore = [
     "RUSTSEC-2026-0724",
     # zbus 4 and zvariant 4: one D-Bus message can end the connection or use
     # up memory. The same lockfile-only path as above
-    # (`cargo tree -i zbus@4.4.0 --target all --all-features` prints
-    # nothing). Drop these with keyring 3.
+    # (`cargo tree --target all --all-features` finds no path to zbus 4.4.0).
+    # Drop these with keyring 3.
     "RUSTSEC-2026-0740",
     "RUSTSEC-2026-0741",
 ]
