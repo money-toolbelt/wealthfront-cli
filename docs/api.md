@@ -99,8 +99,9 @@ by spoofing the authority, e.g. `http://127.0.0.1:1@evil.example.com`):
 
 If a headless run ever stalls again, the last stderr line now names the phase;
 a stall on a keychain line is the macOS approval dialog — run once from a real
-terminal session and click Always Allow, or re-sign via `make install` (the
-stable `pk-cli-codesign` identity keeps the grant).
+terminal session and click Always Allow, or re-sign via `make install` (its
+stable identity, Apple Development when the keychain has one, else
+`pk-cli-codesign`, keeps the grant).
 
 ---
 
@@ -494,7 +495,7 @@ sum. It introduces no new endpoint:
 **Status.** The flow was VERIFIED-LIVE on 2026-08-18 with a Chrome capture
 embedded in this repo. It now runs on cli-common's shared `pk-cli-browser` crate
 ([cli-common DESIGN.md
-§2.2](https://github.com/piekstra/cli-common/blob/v0.27.0/DESIGN.md)), which
+§2.2](https://github.com/piekstra/cli-common/blob/v0.60.0/DESIGN.md)), which
 makes the same reads and stores the same session. That build is UNVERIFIED-LIVE
 until the owner's next sign-in through it.
 

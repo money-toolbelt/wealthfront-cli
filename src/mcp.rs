@@ -18,7 +18,7 @@
 
 use std::sync::Mutex;
 
-use pk_cli_core::{dates, CliError, Money};
+use pk_cli_core::{dates, CliError, Money, Reason};
 use pk_cli_mcp::{
     parse_args, ListArgs, Order, Page, PageRequest, PositionKey, PositionRequest, Server, ToolDef,
     ToolError, ToolOutput, Toolset,
@@ -118,13 +118,31 @@ impl<S: Source> WealthfrontTools<S> {
 
 /// A provider failure as a tool error; a sign-in failure names the browser
 /// login, in place of the remedy its message closes on, so the user has one
-/// command to pick.
+/// command to pick. An exit 3 that no sign-in mends keeps the fix `pk-cli-mcp`
+/// gives its reason: an unanswered keychain dialog (`key_not_read`) is answered,
+/// not signed in past.
 fn tool_err(e: CliError) -> ToolError {
-    if e.is_auth() {
+    if e.is_auth() && !has_a_fix_of_its_own(e.reason()) {
         ToolError::from(e).with_fix(SIGN_IN)
     } else {
         e.into()
     }
+}
+
+/// The reasons `pk-cli-mcp` answers with a fix of their own, none of them a sign-in.
+fn has_a_fix_of_its_own(reason: Option<Reason>) -> bool {
+    matches!(
+        reason,
+        Some(
+            Reason::KeyNotRead
+                | Reason::AccountMismatch
+                | Reason::AccountLocked
+                | Reason::ProfileRequired
+                | Reason::ProfileUnknown
+                | Reason::ProfileInvalid
+                | Reason::ProfileRemoved
+        )
+    )
 }
 
 fn is_zero(n: &usize) -> bool {

@@ -513,6 +513,25 @@ fn a_missing_session_asks_for_the_browser_login_in_a_terminal() {
     }
 }
 
+/// A keychain dialog nobody answered is exit 3 too, but a browser sign-in does
+/// not answer it: the fix is the library's, to answer the dialog.
+#[test]
+fn an_unanswered_keychain_dialog_asks_for_the_dialog_not_a_sign_in() {
+    let t = tools();
+    *t.source().fail.lock().unwrap() = Some(
+        CliError::Auth("the keychain's dialog was not answered in 60 s".into())
+            .because(pk_cli_core::Reason::KeyNotRead)
+            .with_remedy("answer the dialog"),
+    );
+    for name in [ACCOUNTS_TOOL, ACTIVITY_TOOL, DOCUMENTS_TOOL] {
+        let text = err(&call(&t, name, json!({}))).to_string();
+        assert!(text.starts_with("auth:"), "{name}: {text}");
+        assert!(text.contains("keychain's dialog"), "{name}: {text}");
+        assert!(text.contains("Always Allow"), "{name}: {text}");
+        assert!(!text.contains("auth login --browser"), "{name}: {text}");
+    }
+}
+
 #[test]
 fn an_auth_error_keeps_its_reason_and_drops_the_cli_s_remedy() {
     for (message, reason) in [

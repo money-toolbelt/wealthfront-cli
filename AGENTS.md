@@ -6,7 +6,7 @@ Canonical guide for humans and agents. `CLAUDE.md` points here.
 
 A [piekstra CLI family](https://github.com/piekstra/cli-common) member
 (`piekstra-cli/1`) for Wealthfront. Rust, clap-derive, `pk-cli-*` crates pinned
-to tag **v0.27.0**. Binary is `wfr`; crate is `wealthfront-cli`.
+to tag **v0.60.0**. Binary is `wfr`; crate is `wealthfront-cli`.
 
 **Read-only.** Nothing here moves money or mutates the account. If that ever
 changes, the claim in README, SECURITY.md and this file must change in the
@@ -254,11 +254,14 @@ tree. A live session cookie or a pre-signed URL is a working credential, and
 `cargo install` ad-hoc signs, minting a new code identity each time, and macOS
 scopes keychain "Always Allow" grants to that identity — so every reinstall
 silently revokes the grant and the next run prompts again. `make install` and
-`make dev` re-sign with the stable shared identity from
-`cli-common/scripts/dev-sign.sh`. Verify with `codesign -dv $(which wfr)`:
-you want `pk-cli-codesign`, not `Signature=adhoc`. **`self-update` installs the
-release asset, which is NOT dev-signed** — after it, re-run `make install` or
-expect keychain prompts.
+`make dev` re-sign with `cli-common/scripts/dev-sign.sh`: the Apple Development
+identity when the keychain has one, else the self-signed `pk-cli-codesign`.
+Verify with `codesign -dv $(which wfr)`: you want `Apple Development` or
+`pk-cli-codesign` as the authority, not `Signature=adhoc`. `self-update` re-signs
+the build it installs the same way (cli-common v0.60.0), so an update keeps the
+identity `make install` gave it. A process without a terminal waits at most 60 s
+for a keychain dialog, then exits 3 (`key_not_read`); `WFR_KEYCHAIN_WAIT` sets
+another wait in seconds, `0` for none.
 
 **The headless manifestation is an infinite silent hang, not a prompt.** A
 keychain approval dialog raised for a process spawned from a non-TTY shell
