@@ -70,6 +70,13 @@ value — and a macOS keychain approval dialog (raised, e.g., when a
 indefinitely, invisible to a non-TTY shell. No output and no SMS both fit: the
 hang precedes the network.
 
+> **Since v0.3.5** (cli-common v0.60.0), a keychain **read** from a process
+> without a terminal is bounded: it waits at most 60 s, then exits 3
+> (`key_not_read`), and `WFR_KEYCHAIN_WAIT` sets another wait in seconds (`0` for
+> none). A keychain **write** or delete is not bounded and still waits for the
+> dialog, so the hardening below still applies. `self-update` now re-signs the
+> build it installs the way `make install` does.
+
 Hardening (all offline-tested against a loopback fake server; `WFR_BASE_URL` is
 the loopback-**only** test seam — validated with a real URL parser, and userinfo
 is refused outright, so ambient env can never redirect a credential-bearing POST

@@ -259,15 +259,17 @@ identity when the keychain has one, else the self-signed `pk-cli-codesign`.
 Verify with `codesign -dv $(which wfr)`: you want `Apple Development` or
 `pk-cli-codesign` as the authority, not `Signature=adhoc`. `self-update` re-signs
 the build it installs the same way (cli-common v0.60.0), so an update keeps the
-identity `make install` gave it. A process without a terminal waits at most 60 s
-for a keychain dialog, then exits 3 (`key_not_read`); `WFR_KEYCHAIN_WAIT` sets
-another wait in seconds, `0` for none.
+identity `make install` gave it.
 
-**The headless manifestation is an infinite silent hang, not a prompt.** A
-keychain approval dialog raised for a process spawned from a non-TTY shell
-blocks with no terminal output at all (the 2026-09-01 login hang: 5+ minutes,
-no output, no SMS — killed; `docs/api.md`, 2026-09-01 follow-up). `auth login`
-therefore (a) performs **no pre-network keychain read at all** on a headless
+**The headless manifestation is a silent wait, not a prompt.** A keychain
+approval dialog raised for a process spawned from a non-TTY shell blocks with no
+terminal output at all (the 2026-09-01 login hang: 5+ minutes, no output, no
+SMS — killed; `docs/api.md`, 2026-09-01 follow-up). Before v0.3.5 a keychain
+read could wait for ever. From v0.3.5 (cli-common v0.60.0) a **read** without a
+terminal waits at most 60 s, then exits 3 (`key_not_read`); `WFR_KEYCHAIN_WAIT`
+sets another wait in seconds, `0` for none. A **write** or a delete still waits
+for the dialog with no bound. So the login-flow rules stand: `auth login`
+(a) performs **no pre-network keychain read at all** on a headless
 run — neither the stored password nor device trust — where "headless" is
 `--stdin`, `--from-env`, `--overwrite`, or a piped (non-TTY) stdin with no
 flags, (b) announces every keychain access on stderr *before* making it, so the
