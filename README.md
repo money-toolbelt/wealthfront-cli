@@ -25,6 +25,7 @@ splits the surface in three:
 | `wfr accounts list`, `transactions list`, `api`, `auth status --verify` | **VERIFIED-LIVE (2026-08-18).** Read the real `/capitan/v1/` API (accounts, activity) using the stored session cookies + the `x-csrf-token` derived from the `xsrf` cookie. They work whenever a valid session is in the keychain. |
 | `wfr auth login --browser` | **VERIFIED-LIVE (2026-08-18)** with the Chrome capture this repo used to embed; it now runs on cli-common's shared `pk-cli-browser`, which makes the same reads and awaits the owner's next live sign-in. Opens a real Chrome window so you sign in (password + 2FA); the CLI reads the wealthfront.com cookies over the DevTools protocol, confirms them with `GET /capitan/v1/me` before the tab closes, and stores them ([`docs/api.md`](docs/api.md) §3.6). The bare-HTTP `wfr auth login` (no browser) reaches 2FA too since 2026-08-31, but its code step is UNVERIFIED-LIVE ([`docs/api.md`](docs/api.md), the 2026-08-31 diagnosis). |
 | `wfr documents list`, `documents download` | **VERIFIED-LIVE (2026-08-19).** Lists your statements + trade confirmations (`/api/documents/statements`) and downloads a document PDF (`/documents/{account}/document/{externalId}`, gated on `%PDF`). |
+| `wfr lots closed`, `lots open` | **VERIFIED-LIVE (2026-12-30).** An investment account's closed tax lots (each sale: acquired and sold dates, quantity, cost basis, proceeds, gain) or open lots (basis and value), from the CSV exports the web app's tax-lots page links to, as `closed-tax-lot-list/v1` and `open-tax-lot-list/v1`, for one account (`-a`) or every account but the cash accounts (`--all-accounts`, each lot naming its account and type). `--raw` prints the export as served ([`docs/api.md`](docs/api.md) §4.1). |
 | `wfr net-worth` | **VERIFIED-LIVE (2026-08-24).** Rolls the VERIFIED-LIVE accounts read (`/capitan/v1/accounts/overviews2`) into the family `net-worth/v1` DTO — household `total`/`assets` (and `liabilities`, only if an account stands negative) plus per-account rows. Smoked against a live session: three real accounts (PERSONAL_CASH/JOINT_CASH/JOINT), total equal to their sum ([`docs/api.md`](docs/api.md) §3.5). |
 
 If you want Wealthfront data with no login at all, `import csv` today (and see
@@ -94,8 +95,12 @@ wfr net-worth --json                 # every account's balance rolled up (net-wo
 wfr transactions list -a <ACCOUNT_ID> --since 2026-01-01   # VERIFIED-LIVE
 wfr documents list                   # VERIFIED-LIVE: statements + trade confirmations
 wfr documents download <ID> -o ~/Documents/   # VERIFIED-LIVE: writes the document PDF
+wfr lots closed -a <ACCOUNT_ID> --json         # each lot sold: dates, basis, proceeds, gain
+wfr lots closed --all-accounts --json          # every account but the cash accounts, each lot tagged
+wfr lots open -a <ACCOUNT_ID>                  # each lot held, with basis and value
 
 wfr api GET /capitan/v1/accounts     # real API base (needs a live session)
+wfr api GET <PATH> --raw             # a text route (a CSV export), printed as served
 ```
 
 `--browser` opens Chrome at the Wealthfront login and waits up to 10 minutes
@@ -149,7 +154,7 @@ meant to be corrected from what it prints.
 
 ## Use with Claude
 
-`wfr mcp` serves three read-only tools over MCP, so Claude can answer
+`wfr mcp` serves four read-only tools over MCP, so Claude can answer
 questions about your own Wealthfront accounts. There is no hosted service:
 the tools run on your computer, in your copy of `wfr`, and call Wealthfront's
 web API directly with the session `wfr auth login --browser` stored in your
@@ -159,13 +164,14 @@ OS keychain.
 | --- | --- |
 | `wealthfront_accounts` | What is each account worth, and what is the total? Each account's name, type and current value, with the total over them, narrowed by `account` (its name) |
 | `wealthfront_activity` | What moved in or out over a period? Deposits, withdrawals, interest, fees and the rest of the activity feed's transactions by `since`/`until` dates (year to date by default), `account` and `type` |
+| `wealthfront_tax_lots` | What did the account realize, and what does it hold? One investment account's closed lots (sale dates, quantity, basis, proceeds, gain) or open lots (`status: "open"`: basis and value), by `symbol` and `since`/`until`, with totals over every match (a total some lot lacks a value for is left out, and `incomplete` counts those lots). No wash-sale adjustment is in the export |
 | `wealthfront_documents` | Which statements exist? Statements and trade confirmations by `type` (`statement`, `confirm`, `green-dot-statement`) and `since`/`until`; never downloaded (`wfr documents download` does that). Tax forms are not in this list |
 
 Results are concise by default (`response_format: "detailed"` adds ids), 25
 records a page with a cursor for more, and never larger than about 32,000
 characters. Accounts are named, not numbered. Descriptions come from
 Wealthfront; the server tells Claude to treat them as data, not
-instructions. There is no holdings tool: no `wfr` command reads positions yet.
+instructions. Holdings are read by lot (`wealthfront_tax_lots`, `status: "open"`); there is no per-symbol positions tool.
 
 **Sign in first.** Wealthfront sign-in is through a browser, so no settings
 form can hold it. Install `wfr` and run `wfr auth login --browser` in a
@@ -208,8 +214,9 @@ wfr net-worth                  (net-worth/v1 rollup; only a typed -a narrows —
                                 WFR_ACCOUNT and the config default don't)
 wfr transactions list          (alias: activity)
 wfr documents list|download <ID>
+wfr lots closed|open [--all-accounts | --raw]   (closed-/open-tax-lot-list/v1)
 wfr import csv <FILE>
-wfr api <METHOD> <PATH> [--data JSON]
+wfr api <METHOD> <PATH> [--data JSON] [--raw]
 wfr mcp [--list-tools]         (read-only tools for Claude; see Use with Claude)
 wfr self-update [--check] [-y]
 wfr completions <shell>

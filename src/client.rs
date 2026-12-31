@@ -251,7 +251,7 @@ impl Wf {
     /// Build a client against an explicit base URL. Production callers go
     /// through [`Wf::new`]; this seam exists for the loopback fake-server unit
     /// tests (the same pattern as sofi-cli's `with_base`).
-    fn with_base(base: String) -> Result<Self, CliError> {
+    pub(crate) fn with_base(base: String) -> Result<Self, CliError> {
         let jar = Arc::new(Jar::default());
         // No redirect to another host, for any request. reqwest re-sends a body on a 307 or 308,
         // and a password or a code can be in one, and it keeps `x-csrf-token` on every hop.
@@ -509,6 +509,26 @@ impl Wf {
         out
     }
 
+    /// Fetch a text export (a CSV), refusing a login page or an HTML body.
+    ///
+    /// The same positive-signal rule as [`Wf::download`]: an expired session
+    /// answers 200 with the sign-in page, so a body that starts with `<` is
+    /// session expiry, never data.
+    ///
+    /// Statuses are judged as a JSON read's are ([`Wf::judge_body`]): a 429
+    /// says to wait, and a bot check's page is an edge block, not expiry.
+    pub fn get_text(&self, path: &str) -> Result<String, CliError> {
+        let req = self.http.get(self.url(path)).header("Accept", "text/csv");
+        let resp = self.with_csrf(req).send()?;
+        let retry_after = pk_cli_http::inconclusive(&resp).and_then(|said| said.retry_after);
+        let text = self.judge_body(resp, path, retry_after)?;
+        if text.trim_start().starts_with('<') {
+            return Err(expired());
+        }
+        self.sync_session();
+        Ok(text)
+    }
+
     /// Fetch document bytes, refusing anything that isn't actually a file.
     ///
     /// The magic-number check is the positive confirmation signal: an expired
@@ -686,6 +706,27 @@ impl Wf {
         path: &str,
         retry_after: Option<Duration>,
     ) -> Result<Value, ReadError> {
+        let text = self.judge_body(resp, path, retry_after)?;
+        let html = text.trim_start().starts_with('<');
+        parse_json(&text, path).map_err(|e| {
+            if html {
+                ReadError::Failed(e)
+            } else {
+                ReadError::NotJson(e)
+            }
+        })
+    }
+
+    /// The body of a 2xx answer, or the error its status, its final URL or
+    /// a bot check's page says: the one status ladder JSON and text reads
+    /// share. An HTML body that is no edge block is returned for the caller
+    /// to judge.
+    fn judge_body(
+        &self,
+        resp: reqwest::blocking::Response,
+        path: &str,
+        retry_after: Option<Duration>,
+    ) -> Result<String, ReadError> {
         let status = resp.status();
         let final_url = resp.url().to_string();
         if is_login_url(&final_url) {
@@ -723,13 +764,7 @@ impl Wf {
                 retry_after,
             });
         }
-        parse_json(&text, path).map_err(|e| {
-            if html {
-                ReadError::Failed(e)
-            } else {
-                ReadError::NotJson(e)
-            }
-        })
+        Ok(text)
     }
 }
 
@@ -1293,6 +1328,104 @@ mod tests {
         let wf = Wf::with_base(base).expect("client builds");
         let err = wf.get_json("/capitan/v1/me").unwrap_err();
         assert!(err.to_string().contains("another host"), "{err}");
+        handle.join().expect("server thread");
+    }
+
+    /// A CSV export is read as text with the session's CSRF header; the
+    /// sign-in page an expired session answers 200 with is never data.
+    #[test]
+    fn get_text_returns_a_csv_and_refuses_an_html_body() {
+        let (base, handle) = crate::loopback::serve(2, move |req| {
+            if req.starts_with("GET /export.csv") {
+                crate::loopback::response("200 OK", &["Content-Type: text/csv"], "A,B\n1,2\n")
+            } else {
+                crate::loopback::response(
+                    "200 OK",
+                    &["Content-Type: text/html"],
+                    "  <!DOCTYPE html><html></html>",
+                )
+            }
+        });
+        let wf = Wf::from_bundle_at(base, "xsrf=tok%3D1").expect("client builds");
+        assert_eq!(wf.get_text("/export.csv").unwrap(), "A,B\n1,2\n");
+        let err = wf.get_text("/page").unwrap_err();
+        assert!(err.is_auth(), "an HTML body is an expired session: {err}");
+        let requests = handle.join().expect("server thread");
+        assert_eq!(
+            crate::loopback::header(&requests[0], "x-csrf-token"),
+            Some("tok=1"),
+            "the URL-decoded xsrf cookie rides the read"
+        );
+        assert_eq!(
+            crate::loopback::header(&requests[0], "accept"),
+            Some("text/csv")
+        );
+    }
+
+    /// Every failure status is an error of its kind, never a body returned
+    /// as data: a 500 whose body looks like a CSV included.
+    #[test]
+    fn get_text_maps_each_failure_status_to_its_error() {
+        type Case = (&'static str, &'static str, fn(&CliError) -> bool);
+        const CHALLENGE: &str = "<html><head><title>Just a moment...</title></head></html>";
+        let edge = |e: &CliError| e.is_auth() && e.to_string().contains("bot check");
+        let cases: [Case; 7] = [
+            ("401 Unauthorized", "", |e| e.is_auth()),
+            ("403 Forbidden", "{}", |e| e.is_auth()),
+            // A bot check's page, refused or served as a 200: an edge block,
+            // not an expired session.
+            ("403 Forbidden", CHALLENGE, edge),
+            ("200 OK", CHALLENGE, edge),
+            (
+                "429 Too Many Requests",
+                "",
+                |e| matches!(e, CliError::Upstream(m) if m.contains("rate-limited")),
+            ),
+            (
+                "500 Internal Server Error",
+                "A,B\n1,2\n",
+                |e| matches!(e, CliError::Upstream(m) if m.contains("HTTP 500")),
+            ),
+            ("503 Service Unavailable", "", |e| {
+                matches!(e, CliError::Upstream(_))
+            }),
+        ];
+        for (status, body, kind) in cases {
+            let (base, handle) = crate::loopback::serve(1, move |_| {
+                crate::loopback::response(status, &["Content-Type: text/csv"], body)
+            });
+            let wf = Wf::with_base(base).expect("client builds");
+            let err = wf.get_text("/export.csv").unwrap_err();
+            assert!(kind(&err), "{status}: {err:?}");
+            handle.join().expect("server thread");
+        }
+    }
+
+    /// An expired session is redirected to the sign-in page, which answers
+    /// 200: the landing URL says expired before the body is read.
+    #[test]
+    fn get_text_reads_a_redirect_to_the_sign_in_page_as_expired() {
+        let (base, handle) = crate::loopback::serve(2, move |req| {
+            if req.starts_with("GET /export.csv") {
+                crate::loopback::response("302 Found", &["Location: /login"], "")
+            } else {
+                crate::loopback::response("200 OK", &["Content-Type: text/csv"], "A,B\n")
+            }
+        });
+        let wf = Wf::with_base(base).expect("client builds");
+        let err = wf.get_text("/export.csv").unwrap_err();
+        assert!(err.is_auth(), "{err:?}");
+        handle.join().expect("server thread");
+    }
+
+    #[test]
+    fn get_text_names_a_missing_export() {
+        let (base, handle) = crate::loopback::serve(1, move |_| {
+            crate::loopback::response("404 Not Found", &[], "")
+        });
+        let wf = Wf::with_base(base).expect("client builds");
+        let err = wf.get_text("/missing.csv").unwrap_err();
+        assert!(matches!(err, CliError::NotFound(_)), "{err}");
         handle.join().expect("server thread");
     }
 

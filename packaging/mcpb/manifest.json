@@ -2,9 +2,9 @@
   "manifest_version": "0.3",
   "name": "wfr",
   "display_name": "Wealthfront (wfr)",
-  "version": "0.3.5",
-  "description": "Read-only access to your own Wealthfront balances, activity and statements, through the open-source wfr CLI.",
-  "long_description": "Ask Claude about your Wealthfront accounts: what each one is worth and their total, what moved in or out over a period (deposits, withdrawals, interest), and which statements and trade confirmations exist. Three read-only tools, wealthfront_accounts, wealthfront_activity and wealthfront_documents; nothing can trade, transfer or change your account. The extension asks for no password: Wealthfront sign-in is through a browser, so first install the wfr CLI and run `wfr auth login --browser` in a terminal. That stores the session in your OS keychain, and the bundled wfr reads it from there and keeps it current. On macOS the first call asks for keychain access; choose Always Allow. Unofficial; not affiliated with Wealthfront.",
+  "version": "0.4.0",
+  "description": "Read-only access to your own Wealthfront balances, activity, statements and tax lots, through the open-source wfr CLI.",
+  "long_description": "Ask Claude about your Wealthfront accounts: what each one is worth and their total, what moved in or out over a period (deposits, withdrawals, interest), and which statements and trade confirmations exist, and an investment account's closed and open tax lots (realized gains and losses, with no wash-sale adjustment). Four read-only tools, wealthfront_accounts, wealthfront_activity, wealthfront_documents and wealthfront_tax_lots; nothing can trade, transfer or change your account. The extension asks for no password: Wealthfront sign-in is through a browser, so first install the wfr CLI and run `wfr auth login --browser` in a terminal. That stores the session in your OS keychain, and the bundled wfr reads it from there and keeps it current. On macOS the first call asks for keychain access; choose Always Allow. Unofficial; not affiliated with Wealthfront.",
   "author": {
     "name": "piekstra",
     "url": "https://github.com/piekstra"
@@ -48,6 +48,10 @@
     {
       "name": "wealthfront_documents",
       "description": "Statements and trade confirmations on file (listed, not downloaded)."
+    },
+    {
+      "name": "wealthfront_tax_lots",
+      "description": "An investment account's closed or open tax lots: dates, basis, proceeds and gain."
     }
   ],
   "tools_generated": false,

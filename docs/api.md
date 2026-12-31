@@ -627,7 +627,78 @@ So `wfr auth login`:
 | An Excel transactions / realized gain-loss sheet is posted next to the 1099 | VERIFIED — [help](https://support.wealthfront.com/hc/en-us/articles/115000268423-How-should-I-use-Wealthfront-s-tax-documents-if-I-don-t-use-TurboTax) |
 | **Export to Quicken (QFX)**: Documents → "Get Started" under Export to Quicken → pick account + date range → `.qfx`. Not available for 529s. | VERIFIED — [help](https://support.wealthfront.com/hc/en-us/articles/209353346-Can-I-export-my-Wealthfront-account-data-to-another-personal-finance-tool-like-Quicken) |
 | The documents-list JSON endpoint | **CAPTURED-LIVE (2026-08-19)** — `GET /api/documents/statements` → `statements[{accountId(numeric), type, date(YYYYMMDD), externalId}]` (§3.4) |
+| Closed and open tax lots, per lot | **VERIFIED-LIVE (2026-12-30)** — two CSV routes on the numeric account id (§4.1) |
 | The per-document download URL | **CAPTURED-LIVE (2026-08-19)** — `GET /documents/{accountId}/document/{externalId}` returns the PDF (not pre-signed/S3; a plain authenticated Rails route, gated on `%PDF`). §3.4 |
+
+### 4.1 Tax lots — VERIFIED-LIVE (2026-12-30)
+
+The web app's "Closed tax lots" page (an investment account's Taxes view)
+links two CSV downloads. Both are plain authenticated GETs with the session
+cookies and `x-csrf-token`, answering `text/csv`:
+
+| Export | Route |
+|---|---|
+| closed lots (each sale, by lot) | `GET /api/wealthfront_accounts/{n}/closed-tax-lots-csv` |
+| open lots (what is held, by lot) | `GET /api/wealthfront_accounts/{n}/open-tax-lots-csv` |
+
+`{n}` is the account's **numeric** id, not the `ACCB-…`/`externalizedAccountId`
+the `capitan` reads take. `GET /api/wealthfront_accounts/all-accounts` lists
+both for every account (`accountId`, `externalizedAccountId`); `wfr lots`
+looks the numeric one up there. The routes were found in the web app's route
+table, not in any published source. An account with no lots (a cash account)
+answers the header alone. An expired session answers 200 with the sign-in
+page, so `Wf::get_text` reads a body starting with `<` as expiry, never data.
+
+The closed export is a header and one row per lot sold:
+
+```
+Closed Date,Symbol,Date acquired,Quantity,Cost Basis,Total Proceeds,Realized Gain/Loss
+```
+
+ISO dates, plain decimals, a minus sign on a loss, quantities to eight
+decimal places. `Realized Gain/Loss` is Wealthfront's own figure for the lot,
+which can differ from proceeds less basis by rounding; a consumer that needs
+the arithmetic exact should compute it from those two columns. No column
+carries a wash-sale adjustment.
+
+The open export puts **one line above its header**: the account's masked
+label and an "as of" date (`MM/DD/YYYY`). `wfr lots open` reads only the date
+from it (`as_of`); the label never reaches the DTO, and a fixture never
+carries a real one.
+
+```
+Symbol,Display Name,Date acquired,Cost Basis,Quantity,Market Value,Unrealized Gain/Loss
+```
+
+`Display Name` is quoted when it holds a comma. `wfr lots closed --json`
+answers `closed-tax-lot-list/v1` and `wfr lots open --json`
+`open-tax-lot-list/v1`, one schema each so a consumer that stores feeds by
+schema keeps them apart; the rows are in `items`, as in every family list:
+
+```
+{schema, accounts: [{account_id, account_type?, as_of?, unreadable?}],
+ items: [{account_id, account_type?, symbol, name?, acquired, closed?, quantity,
+         cost_basis, proceeds?, realized_gain?, market_value?, unrealized_gain?}]}
+```
+
+`-a <ID>` reads one account, named by its `ACCB-…` id or its numeric one;
+either way it is looked up in `all-accounts`, and the document names it by
+the `ACCB-…` id with its type. `--all-accounts` reads every account but those
+whose `type` is `cash-account` (a cash account has no lots), so an IRA's
+purchases are in the same document as a taxable account's sales. A `type`
+`wfr` has not seen is read, not skipped, and a non-cash record missing either
+id fails the read (exit 5) rather than dropping that account. A typed `-a` beside it is refused. `account_type` is the account's `accountType`
+(`JOINT`, `PERSONAL`, `IRA_ROTH_NEW`, ...). Every account is read in full or
+the command fails: a document without an account's lots would read as that
+account having none. An `all-accounts` answer with no record carrying both ids
+is a changed response (exit 5), not a missing account (exit 4).
+
+The reader finds the header by its column names (any case, any order) and
+refuses an export with none. A row missing a required cell is left out and
+counted in its account's `unreadable`. A blank gain cell is computed from the
+lot's own proceeds (or market value) and basis; a symbol is upper-cased.
+`--raw` (alias `--csv`) prints one account's export as served, and `wfr api
+GET <path> --raw` does the same for any text route; both refuse `--json`.
 
 **The QFX export is the most under-appreciated finding here**: it is a native,
 structured, account-scoped, date-ranged export covering investment accounts.

@@ -15,10 +15,11 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
-const TOOLS: [&str; 3] = [
+const TOOLS: [&str; 4] = [
     "wealthfront_accounts",
     "wealthfront_activity",
     "wealthfront_documents",
+    "wealthfront_tax_lots",
 ];
 
 const EMPTY_SERVICE: &str = "piekstra.wfr-test-empty";

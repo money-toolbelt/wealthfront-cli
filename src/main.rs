@@ -77,11 +77,14 @@ enum Command {
     /// Statements and tax documents (documents/v1).
     #[command(subcommand)]
     Documents(DocumentsCmd),
+    /// Tax lots, closed (realized) or open (closed-/open-tax-lot-list/v1).
+    #[command(subcommand)]
+    Lots(LotsCmd),
     /// Parse a Wealthfront export offline — no credential, no network.
     #[command(subcommand)]
     Import(ImportCmd),
     /// Raw authenticated passthrough, for discovering real response shapes.
-    Api(ApiArgs),
+    Api(WfrApiArgs),
     /// Update to the latest release from GitHub.
     SelfUpdate(SelfUpdateArgs),
     /// Print a shell completion script.
@@ -125,6 +128,39 @@ enum DocumentsCmd {
         #[arg(short, long, value_name = "PATH")]
         output: Option<std::path::PathBuf>,
     },
+}
+
+#[derive(Subcommand, Debug)]
+enum LotsCmd {
+    /// Closed lots: each sale's dates, proceeds, basis and gain or loss.
+    Closed(LotsArgs),
+    /// Open lots: what is still held, with its basis.
+    Open(LotsArgs),
+}
+
+#[derive(clap::Args, Debug)]
+pub struct LotsArgs {
+    /// Print the export exactly as Wealthfront serves it (CSV).
+    /// Refused with `--json`, which is global, so the check is in
+    /// `lots::list`, before any read.
+    #[arg(long, alias = "csv", conflicts_with = "all_accounts")]
+    pub raw: bool,
+    /// Every account but the cash accounts, each lot naming its account.
+    /// A typed `-a` is refused; the configured default is not read.
+    #[arg(long)]
+    pub all_accounts: bool,
+}
+
+#[derive(clap::Args, Debug)]
+struct WfrApiArgs {
+    #[command(flatten)]
+    api: ApiArgs,
+    /// Print the body as text, unparsed: for an export that is not JSON (a
+    /// CSV). GET only; a sign-in page still reads as an expired session.
+    /// Refused with `--json` too, before any read (`--json` is global, so
+    /// clap cannot see the conflict).
+    #[arg(long, conflicts_with = "data")]
+    raw: bool,
 }
 
 #[derive(Subcommand, Debug)]
@@ -221,6 +257,7 @@ fn run(cli: &Cli, matches: &clap::ArgMatches) -> Result<(), CliError> {
                     "net-worth",
                     "transactions",
                     "documents",
+                    "lots",
                     "import",
                     "api",
                     "mcp",
@@ -277,11 +314,33 @@ fn run(cli: &Cli, matches: &clap::ArgMatches) -> Result<(), CliError> {
         Command::Documents(DocumentsCmd::Download { id, output }) => {
             commands::documents::download(&ctx, id, output.as_deref())
         }
-        Command::Api(args) => {
+        Command::Lots(LotsCmd::Closed(a)) => {
+            let typed = typed_account(cli, matches);
+            commands::lots::list(&ctx, commands::lots::Which::Closed, a, typed.as_deref())
+        }
+        Command::Lots(LotsCmd::Open(a)) => {
+            let typed = typed_account(cli, matches);
+            commands::lots::list(&ctx, commands::lots::Which::Open, a, typed.as_deref())
+        }
+        Command::Api(WfrApiArgs { api: args, raw }) => {
             // Validate before touching the keychain, so a bad method never
             // prompts for credentials.
             let method = args.parsed_method()?;
             let body = args.parsed_body()?;
+            if *raw {
+                if ctx.json {
+                    return Err(CliError::Usage(
+                        "--raw prints the body as served, not JSON: drop --json".into(),
+                    ));
+                }
+                if method != reqwest::Method::GET {
+                    return Err(CliError::Usage(format!(
+                        "--raw reads with GET only, not {method}"
+                    )));
+                }
+                print!("{}", ctx.client()?.get_text(&args.path)?);
+                return Ok(());
+            }
             let v = ctx.client()?.api(method, &args.path, body)?;
             output::json(&v);
             Ok(())
