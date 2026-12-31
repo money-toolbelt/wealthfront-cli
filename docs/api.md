@@ -646,8 +646,12 @@ the `capitan` reads take. `GET /api/wealthfront_accounts/all-accounts` lists
 both for every account (`accountId`, `externalizedAccountId`); `wfr lots`
 looks the numeric one up there. The routes were found in the web app's route
 table, not in any published source. An account with no lots (a cash account)
-answers the header alone. An expired session answers 200 with the sign-in
-page, so `Wf::get_text` reads a body starting with `<` as expiry, never data.
+answers the header alone. `Wf::get_text` judges a text read's answer as a
+JSON read's is: a redirect to the sign-in page or a 401 is expiry, a 403 is a
+refusal, a 404 a missing export, a 429 a rate limit to wait out, any other
+non-2xx an upstream error, and a bot check's page (served as a 403 or a 200)
+an edge block, not expiry. Only then is a 2xx body starting with `<` read as
+expiry (an expired session answers 200 with the sign-in page), never data.
 
 The closed export is a header and one row per lot sold:
 
@@ -687,8 +691,11 @@ the `ACCB-…` id with its type. `--all-accounts` reads every account but those
 whose `type` is `cash-account` (a cash account has no lots), so an IRA's
 purchases are in the same document as a taxable account's sales. A `type`
 `wfr` has not seen is read, not skipped, and a non-cash record missing either
-id fails the read (exit 5) rather than dropping that account. A typed `-a` beside it is refused. `account_type` is the account's `accountType`
-(`JOINT`, `PERSONAL`, `IRA_ROTH_NEW`, ...). Every account is read in full or
+id fails the read (exit 5) rather than dropping that account. A typed `-a`
+beside it is refused.
+
+`account_type` is the account's `accountType` (`JOINT`, `PERSONAL`,
+`IRA_ROTH_NEW`, ...). Every account is read in full or
 the command fails: a document without an account's lots would read as that
 account having none. An `all-accounts` answer with no record carrying both ids
 is a changed response (exit 5), not a missing account (exit 4).
