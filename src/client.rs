@@ -514,28 +514,14 @@ impl Wf {
     /// The same positive-signal rule as [`Wf::download`]: an expired session
     /// answers 200 with the sign-in page, so a body that starts with `<` is
     /// session expiry, never data.
+    ///
+    /// Statuses are judged as a JSON read's are ([`Wf::judge_body`]): a 429
+    /// says to wait, and a bot check's page is an edge block, not expiry.
     pub fn get_text(&self, path: &str) -> Result<String, CliError> {
         let req = self.http.get(self.url(path)).header("Accept", "text/csv");
         let resp = self.with_csrf(req).send()?;
-        let status = resp.status();
-        if is_login_url(resp.url().as_str()) || status.as_u16() == 401 {
-            return Err(expired());
-        }
-        if status.as_u16() == 403 {
-            return Err(refused(&resp.text().unwrap_or_default(), None).into());
-        }
-        if status.as_u16() == 404 {
-            return Err(CliError::NotFound(format!("{path} (HTTP 404)")));
-        }
-        let text = resp
-            .text()
-            .map_err(|e| CliError::Upstream(format!("reading {path}: {}", e.without_url())))?;
-        if !status.is_success() {
-            return Err(CliError::Upstream(format!(
-                "Wealthfront returned HTTP {} for {path}",
-                status.as_u16()
-            )));
-        }
+        let retry_after = pk_cli_http::inconclusive(&resp).and_then(|said| said.retry_after);
+        let text = self.judge_body(resp, path, retry_after)?;
         if text.trim_start().starts_with('<') {
             return Err(expired());
         }
@@ -720,6 +706,27 @@ impl Wf {
         path: &str,
         retry_after: Option<Duration>,
     ) -> Result<Value, ReadError> {
+        let text = self.judge_body(resp, path, retry_after)?;
+        let html = text.trim_start().starts_with('<');
+        parse_json(&text, path).map_err(|e| {
+            if html {
+                ReadError::Failed(e)
+            } else {
+                ReadError::NotJson(e)
+            }
+        })
+    }
+
+    /// The body of a 2xx answer, or the error its status, its final URL or
+    /// a bot check's page says: the one status ladder JSON and text reads
+    /// share. An HTML body that is no edge block is returned for the caller
+    /// to judge.
+    fn judge_body(
+        &self,
+        resp: reqwest::blocking::Response,
+        path: &str,
+        retry_after: Option<Duration>,
+    ) -> Result<String, ReadError> {
         let status = resp.status();
         let final_url = resp.url().to_string();
         if is_login_url(&final_url) {
@@ -757,13 +764,7 @@ impl Wf {
                 retry_after,
             });
         }
-        parse_json(&text, path).map_err(|e| {
-            if html {
-                ReadError::Failed(e)
-            } else {
-                ReadError::NotJson(e)
-            }
-        })
+        Ok(text)
     }
 }
 
@@ -1366,9 +1367,20 @@ mod tests {
     #[test]
     fn get_text_maps_each_failure_status_to_its_error() {
         type Case = (&'static str, &'static str, fn(&CliError) -> bool);
-        let cases: [Case; 4] = [
+        const CHALLENGE: &str = "<html><head><title>Just a moment...</title></head></html>";
+        let edge = |e: &CliError| e.is_auth() && e.to_string().contains("bot check");
+        let cases: [Case; 7] = [
             ("401 Unauthorized", "", |e| e.is_auth()),
             ("403 Forbidden", "{}", |e| e.is_auth()),
+            // A bot check's page, refused or served as a 200: an edge block,
+            // not an expired session.
+            ("403 Forbidden", CHALLENGE, edge),
+            ("200 OK", CHALLENGE, edge),
+            (
+                "429 Too Many Requests",
+                "",
+                |e| matches!(e, CliError::Upstream(m) if m.contains("rate-limited")),
+            ),
             (
                 "500 Internal Server Error",
                 "A,B\n1,2\n",

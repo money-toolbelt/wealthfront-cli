@@ -222,17 +222,29 @@ pub fn accounts(all: &Value) -> Result<Vec<Account>, CliError> {
             _ => None,
         }
     };
-    let list: Vec<Account> = rows
-        .iter()
-        .filter_map(|r| {
-            Some(Account {
-                id: str_of(r, "externalizedAccountId")?,
-                numeric: str_of(r, "accountId")?,
+    // A record missing an id is skipped only when it is a cash account: any
+    // other would leave its lots out of an every-account read unnoticed.
+    let mut list: Vec<Account> = Vec::new();
+    for r in rows.iter() {
+        let family = str_of(r, "type");
+        match (str_of(r, "externalizedAccountId"), str_of(r, "accountId")) {
+            (Some(id), Some(numeric)) => list.push(Account {
+                id,
+                numeric,
                 kind: str_of(r, "accountType"),
-                family: str_of(r, "type"),
-            })
-        })
-        .collect();
+                family,
+            }),
+            _ if family.as_deref() == Some(CASH) => {}
+            _ => {
+                return Err(CliError::Upstream(format!(
+                    "{ALL_ACCOUNTS} listed an account of type `{}` without both \
+                     `externalizedAccountId` and `accountId`: its shape changed; compare \
+                     `wfr api GET {ALL_ACCOUNTS}` with docs/api.md §4.1",
+                    family.as_deref().unwrap_or("(none)")
+                )));
+            }
+        }
+    }
     if list.is_empty() {
         return Err(CliError::Upstream(format!(
             "{ALL_ACCOUNTS} listed no account with both `externalizedAccountId` and \
@@ -608,6 +620,15 @@ mod tests {
 
     #[test]
     fn a_changed_account_list_is_upstream_not_a_missing_account() {
+        // An investment record without its numeric id fails the list, even
+        // beside readable ones; a cash record without one is skipped.
+        let mut renamed = all_accounts();
+        renamed[2].as_object_mut().unwrap().remove("accountId");
+        let err = accounts(&renamed).unwrap_err();
+        assert!(err.to_string().contains("investment-account"), "{err}");
+        let mut cash = all_accounts();
+        cash[0].as_object_mut().unwrap().remove("accountId");
+        assert_eq!(accounts(&cash).unwrap().len(), 2);
         for changed in [json!({"other": []}), json!([{"id": 1}]), json!([])] {
             let err = accounts(&changed).unwrap_err();
             assert!(matches!(err, CliError::Upstream(_)), "{changed}: {err}");

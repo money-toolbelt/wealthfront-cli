@@ -686,7 +686,8 @@ either way it is looked up in `all-accounts`, and the document names it by
 the `ACCB-…` id with its type. `--all-accounts` reads every account but those
 whose `type` is `cash-account` (a cash account has no lots), so an IRA's
 purchases are in the same document as a taxable account's sales. A `type`
-`wfr` has not seen is read, not skipped. A typed `-a` beside it is refused. `account_type` is the account's `accountType`
+`wfr` has not seen is read, not skipped, and a non-cash record missing either
+id fails the read (exit 5) rather than dropping that account. A typed `-a` beside it is refused. `account_type` is the account's `accountType`
 (`JOINT`, `PERSONAL`, `IRA_ROTH_NEW`, ...). Every account is read in full or
 the command fails: a document without an account's lots would read as that
 account having none. An `all-accounts` answer with no record carrying both ids
