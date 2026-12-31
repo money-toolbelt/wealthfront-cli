@@ -6,7 +6,7 @@
   CSV exports the web app's tax-lots page links to (`closed-tax-lot-list/v1`, `open-tax-lot-list/v1`): each closed lot's
   acquired and sold dates, quantity, cost basis, proceeds and gain, and each open lot's
   basis and value with the export's "as of" date. `-a` reads one account; `--all-accounts`
-  reads every account that holds securities, each lot naming its account and type. `--raw`
+  reads every account but the cash accounts, each lot naming its account and type. `--raw`
   (alias `--csv`) prints one export as served. The routes take the account's numeric id,
   which `wfr` looks up from the `ACCB-…` one.
 - **`wealthfront_tax_lots`**, a fourth MCP tool: one account's closed or open lots by

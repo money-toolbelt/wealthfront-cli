@@ -91,7 +91,7 @@ unattended. Therefore:
 | `src/commands/import.rs` | the verified CSV importer |
 | `src/commands/{accounts,transactions,documents}.rs` | all read the **VERIFIED-LIVE** API (accounts, activity, statements + downloads) |
 | `src/commands/overviews.rs` | the shared `overviews2` reading (envelope + field readers) that `accounts` and `net-worth` are both views over |
-| `src/commands/lots.rs` | `lots closed\|open`: the two tax-lot CSV exports (**VERIFIED-LIVE** 2026-12-30, `docs/api.md` §4.1), read into `closed-tax-lot-list/v1` and `open-tax-lot-list/v1` for one account or every one holding securities (`--all-accounts`); the numeric account id and type from `all-accounts`. `--raw` beside the global `--json` is refused in code, since clap cannot see a global flag's conflict |
+| `src/commands/lots.rs` | `lots closed\|open`: the two tax-lot CSV exports (**VERIFIED-LIVE** 2026-12-30, `docs/api.md` §4.1), read into `closed-tax-lot-list/v1` and `open-tax-lot-list/v1` for one account or every account but the cash accounts (`--all-accounts`); the numeric account id and type from `all-accounts`. `--raw` beside the global `--json` is refused in code, since clap cannot see a global flag's conflict |
 | `src/commands/networth.rs` | `net-worth/v1` rollup of the shared overviews reading — **VERIFIED-LIVE** (2026-08-24 owner smoke) |
 | `src/commands/mod.rs` | tolerant JSON field-picking shared by those reads |
 | `src/loopback.rs` | test-only: the std loopback HTTP server the unit tests answer the client's requests from |

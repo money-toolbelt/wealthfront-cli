@@ -96,7 +96,7 @@ wfr transactions list -a <ACCOUNT_ID> --since 2026-01-01   # VERIFIED-LIVE
 wfr documents list                   # VERIFIED-LIVE: statements + trade confirmations
 wfr documents download <ID> -o ~/Documents/   # VERIFIED-LIVE: writes the document PDF
 wfr lots closed -a <ACCOUNT_ID> --json         # each lot sold: dates, basis, proceeds, gain
-wfr lots closed --all-accounts --json          # every investment account's, each lot tagged
+wfr lots closed --all-accounts --json          # every account but the cash accounts, each lot tagged
 wfr lots open -a <ACCOUNT_ID>                  # each lot held, with basis and value
 
 wfr api GET /capitan/v1/accounts     # real API base (needs a live session)

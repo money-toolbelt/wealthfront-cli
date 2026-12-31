@@ -405,8 +405,12 @@ pub fn read(wf: &Wf, which: Which, scope: &Scope) -> Result<Dto, CliError> {
         accounts: Vec::new(),
         items: Vec::new(),
     };
+    let all = *scope == Scope::All;
     for account in targets {
-        let read = parse(which, &wf.get_text(&route(&account.numeric, which))?)?;
+        let read = wf
+            .get_text(&route(&account.numeric, which))
+            .and_then(|text| parse(which, &text))
+            .map_err(|e| naming(&account, which, all, e))?;
         dto.items.extend(read.lots.into_iter().map(|mut lot| {
             lot.account_id = Some(account.id.clone());
             lot.account_type = account.kind.clone();
@@ -420,6 +424,30 @@ pub fn read(wf: &Wf, which: Which, scope: &Scope) -> Result<Dto, CliError> {
         });
     }
     Ok(dto)
+}
+
+/// An account's failed read, named by the `ACCB-…` id and type `wfr`
+/// prints elsewhere rather than the numeric id in the route, with its kind
+/// (and so its exit code) kept. In an every-account read, a missing export
+/// points at reading the other accounts one at a time.
+fn naming(account: &Account, which: Which, all: bool, e: CliError) -> CliError {
+    let kind = account.kind.as_deref().unwrap_or("unknown type");
+    let say = |m: String| {
+        let mut m = format!("account {} ({kind}): {m}", account.id);
+        if all {
+            m.push_str(&format!(
+                "; read the other accounts with `wfr lots {} -a <ACCOUNT_ID>`",
+                which.word()
+            ));
+        }
+        m
+    };
+    match e {
+        CliError::NotFound(m) => CliError::NotFound(say(m)),
+        CliError::Upstream(m) => CliError::Upstream(say(m)),
+        CliError::Auth(m) => CliError::Auth(format!("account {} ({kind}): {m}", account.id)),
+        other => other,
+    }
 }
 
 pub fn list(
@@ -664,7 +692,7 @@ mod tests {
     }
 
     #[test]
-    fn every_account_that_holds_securities_is_read_and_tagged() {
+    fn every_account_but_the_cash_ones_is_read_and_tagged() {
         const EXPORTS: &[(&str, &str)] = &[
             (
                 "/api/wealthfront_accounts/3000002/open-tax-lots-csv",
@@ -716,7 +744,16 @@ mod tests {
         let (base, handle) = server(3, EXPORTS);
         let wf = Wf::with_base(base).expect("client builds");
         let err = read(&wf, Which::Closed, &Scope::All).unwrap_err();
-        assert!(matches!(err, CliError::NotFound(_)), "{err}");
+        // Named by the id and type wfr prints elsewhere, with the way to
+        // read the other accounts; the kind (exit 4) is kept.
+        let CliError::NotFound(message) = &err else {
+            panic!("{err}");
+        };
+        assert!(
+            message.starts_with("account ACCT-XXXX-0003 (IRA_ROTH_NEW):")
+                && message.contains("wfr lots closed -a <ACCOUNT_ID>"),
+            "{message}"
+        );
         handle.join().unwrap();
     }
 
