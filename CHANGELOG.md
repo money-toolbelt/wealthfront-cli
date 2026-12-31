@@ -3,7 +3,7 @@
 ## v0.4.0 — 2026-12-30
 
 - **`wfr lots closed` and `wfr lots open`** read an investment account's tax lots from the
-  CSV exports the web app's tax-lots page links to (`tax-lots/v1`): each closed lot's
+  CSV exports the web app's tax-lots page links to (`closed-tax-lot-list/v1`, `open-tax-lot-list/v1`): each closed lot's
   acquired and sold dates, quantity, cost basis, proceeds and gain, and each open lot's
   basis and value with the export's "as of" date. `-a` reads one account; `--all-accounts`
   reads every account that holds securities, each lot naming its account and type. `--raw`

@@ -22,7 +22,11 @@ use super::{records, Ctx};
 use crate::client::Wf;
 use crate::csv;
 
-pub const SCHEMA: &str = "tax-lots/v1";
+/// The document each export reads into: the family list shape, rows in
+/// `items`, one schema per export so a consumer storing feeds by schema
+/// keeps the two apart.
+pub const CLOSED_SCHEMA: &str = "closed-tax-lot-list/v1";
+pub const OPEN_SCHEMA: &str = "open-tax-lot-list/v1";
 
 pub const ALL_ACCOUNTS: &str = "/api/wealthfront_accounts/all-accounts";
 
@@ -42,6 +46,13 @@ impl Which {
         match self {
             Which::Closed => "closed-tax-lots-csv",
             Which::Open => "open-tax-lots-csv",
+        }
+    }
+
+    pub fn schema(self) -> &'static str {
+        match self {
+            Which::Closed => CLOSED_SCHEMA,
+            Which::Open => OPEN_SCHEMA,
         }
     }
 
@@ -165,7 +176,7 @@ impl Account {
     }
 }
 
-/// One account's part of a `tax-lots/v1` document.
+/// One account's part of a lot-list document.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct AccountRead {
     pub account_id: String,
@@ -177,14 +188,13 @@ pub struct AccountRead {
     pub unreadable: usize,
 }
 
-/// The `tax-lots/v1` document: every account read, and their lots, each
-/// lot naming its account.
+/// The `closed-tax-lot-list/v1` or `open-tax-lot-list/v1` document: every
+/// account read, and their lots in `items`, each naming its account.
 #[derive(Debug, Clone, Serialize)]
 pub struct Dto {
     pub schema: &'static str,
-    pub status: &'static str,
     pub accounts: Vec<AccountRead>,
-    pub lots: Vec<Lot>,
+    pub items: Vec<Lot>,
 }
 
 fn is_zero(n: &usize) -> bool {
@@ -384,14 +394,13 @@ pub fn read(wf: &Wf, which: Which, scope: &Scope) -> Result<Dto, CliError> {
             .collect(),
     };
     let mut dto = Dto {
-        schema: SCHEMA,
-        status: which.word(),
+        schema: which.schema(),
         accounts: Vec::new(),
-        lots: Vec::new(),
+        items: Vec::new(),
     };
     for account in targets {
         let read = parse(which, &wf.get_text(&route(&account.numeric, which))?)?;
-        dto.lots.extend(read.lots.into_iter().map(|mut lot| {
+        dto.items.extend(read.lots.into_iter().map(|mut lot| {
             lot.account_id = Some(account.id.clone());
             lot.account_type = account.kind.clone();
             lot
@@ -440,7 +449,7 @@ pub fn list(ctx: &Ctx, which: Which, raw: bool, all: bool) -> Result<(), CliErro
         output::json(&value);
         return Ok(());
     }
-    let items = value["lots"].as_array().cloned().unwrap_or_default();
+    let items = value["items"].as_array().cloned().unwrap_or_default();
     let mut columns: Vec<&str> = which.columns().to_vec();
     if all {
         columns.insert(0, "account_id");
@@ -641,13 +650,13 @@ mod tests {
         let ids: Vec<&str> = dto.accounts.iter().map(|a| a.account_id.as_str()).collect();
         assert_eq!(ids, ["ACCT-XXXX-0002", "ACCT-XXXX-0003"]);
         assert_eq!(dto.accounts[1].as_of.as_deref(), Some("2026-06-29"));
-        assert_eq!(dto.lots.len(), 3);
-        assert!(dto.lots.iter().all(|l| {
+        assert_eq!(dto.items.len(), 3);
+        assert!(dto.items.iter().all(|l| {
             l.account_id.as_deref() == Some("ACCT-XXXX-0002")
                 && l.account_type.as_deref() == Some("JOINT")
         }));
         let v = serde_json::to_value(&dto).unwrap();
-        assert_eq!(v["schema"], SCHEMA);
+        assert_eq!(v["schema"], OPEN_SCHEMA);
         assert!(
             !v.to_string().contains("XXXX0000"),
             "the first line's account label never reaches the document"
@@ -681,7 +690,8 @@ mod tests {
         let wf = Wf::with_base(base).expect("client builds");
         let dto = read(&wf, Which::Closed, &Scope::One("ACCT-XXXX-0002".into())).unwrap();
         handle.join().unwrap();
-        assert_eq!(dto.lots.len(), 3);
+        assert_eq!(dto.items.len(), 3);
+        assert_eq!(serde_json::to_value(&dto).unwrap()["schema"], CLOSED_SCHEMA);
         assert_eq!(dto.accounts[0].unreadable, 1);
         let v = serde_json::to_value(&dto).unwrap();
         assert_eq!(v["accounts"][0]["unreadable"], 1);

@@ -670,12 +670,14 @@ carries a real one.
 Symbol,Display Name,Date acquired,Cost Basis,Quantity,Market Value,Unrealized Gain/Loss
 ```
 
-`Display Name` is quoted when it holds a comma. `wfr lots closed|open --json`
-answers `tax-lots/v1`:
+`Display Name` is quoted when it holds a comma. `wfr lots closed --json`
+answers `closed-tax-lot-list/v1` and `wfr lots open --json`
+`open-tax-lot-list/v1`, one schema each so a consumer that stores feeds by
+schema keeps them apart; the rows are in `items`, as in every family list:
 
 ```
-{schema, status, accounts: [{account_id, account_type?, as_of?, unreadable?}],
- lots: [{account_id, account_type?, symbol, name?, acquired, closed?, quantity,
+{schema, accounts: [{account_id, account_type?, as_of?, unreadable?}],
+ items: [{account_id, account_type?, symbol, name?, acquired, closed?, quantity,
          cost_basis, proceeds?, realized_gain?, market_value?, unrealized_gain?}]}
 ```
 

@@ -77,7 +77,7 @@ enum Command {
     /// Statements and tax documents (documents/v1).
     #[command(subcommand)]
     Documents(DocumentsCmd),
-    /// Tax lots, closed (realized) or open (tax-lots/v1).
+    /// Tax lots, closed (realized) or open (closed-/open-tax-lot-list/v1).
     #[command(subcommand)]
     Lots(LotsCmd),
     /// Parse a Wealthfront export offline — no credential, no network.
