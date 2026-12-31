@@ -5,12 +5,16 @@
 - **`wfr lots closed` and `wfr lots open`** read an investment account's tax lots from the
   CSV exports the web app's tax-lots page links to (`tax-lots/v1`): each closed lot's
   acquired and sold dates, quantity, cost basis, proceeds and gain, and each open lot's
-  basis and value with the export's "as of" date. `--csv` prints the export as served.
-  The routes take the account's numeric id, which `wfr` looks up from the `ACCB-…` one.
+  basis and value with the export's "as of" date. `-a` reads one account; `--all-accounts`
+  reads every account that holds securities, each lot naming its account and type. `--raw`
+  (alias `--csv`) prints one export as served. The routes take the account's numeric id,
+  which `wfr` looks up from the `ACCB-…` one.
 - **`wealthfront_tax_lots`**, a fourth MCP tool: one account's closed or open lots by
-  symbol and date, with totals over every match.
+  symbol and date, with totals over every match; a total some lot lacks a value for is left
+  out and counted in `incomplete`.
 - `wfr api GET <PATH> --raw` prints a text route (a CSV export) as served, where `api`
-  refused a body that is not JSON. A sign-in page still reads as an expired session.
+  refused a body that is not JSON. A sign-in page still reads as an expired session, and
+  `--json` is refused beside it.
 
 ## v0.3.5 — 2026-12-30
 

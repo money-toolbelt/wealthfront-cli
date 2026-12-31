@@ -302,12 +302,12 @@ pub struct DocumentsOut {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct LotsArgs {
-    /// Its name or id.
+    /// Name or id.
     pub account: String,
     /// closed (default) or open.
     #[serde(default)]
     pub status: Option<String>,
-    /// Only this ticker.
+    /// Ticker.
     #[serde(default)]
     pub symbol: Option<String>,
     /// Sold (closed) or bought (open) from, YYYY-MM-DD.
@@ -335,7 +335,7 @@ pub struct LotsOut {
     pub status: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub as_of: Option<String>,
-    /// Totals: every matching lot.
+    /// Totals cover every match.
     pub cost_basis: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub proceeds: Option<String>,
@@ -345,7 +345,10 @@ pub struct LotsOut {
     pub market_value: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unrealized_gain: Option<String>,
-    /// Rows not read: in no total.
+    /// Lots missing a value: no total for it.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub incomplete: usize,
+    /// Rows not read.
     #[serde(skip_serializing_if = "is_zero")]
     pub unreadable: usize,
     #[serde(flatten)]
@@ -405,9 +408,9 @@ impl<S: Source> Toolset for WealthfrontTools<S> {
             ToolDef::read(
                 LOTS_TOOL,
                 "Wealthfront tax lots",
-                "Lists a Wealthfront investment account's tax lots: closed (sale dates, quantity, \
-                 basis, proceeds, gain) or open (held: basis, value). For realized gains, harvested \
-                 losses or wash sales. Narrow with symbol or since/until.",
+                "Lists a Wealthfront account's tax lots. Closed lots carry sale dates, quantity, \
+                 basis, proceeds and gain; open ones basis and value; no wash-sale adjustment. \
+                 Narrow with symbol or since/until.",
             )
             .input::<LotsArgs>()
             .output::<LotsOut>(),
@@ -584,7 +587,7 @@ impl<S: Source> WealthfrontTools<S> {
 impl<S: Source> WealthfrontTools<S> {
     async fn tax_lots(&self, args: LotsArgs) -> Result<ToolOutput, ToolError> {
         let which = lot_status(non_empty(args.status.as_deref()))?;
-        let symbol = non_empty(args.symbol.as_deref()).map(str::to_ascii_uppercase);
+        let symbol = non_empty(args.symbol.as_deref());
         let since = date_arg("since", non_empty(args.since.as_deref()))?;
         let until = date_arg("until", non_empty(args.until.as_deref()))?;
         if let (Some(s), Some(u)) = (&since, &until) {
@@ -600,7 +603,7 @@ impl<S: Source> WealthfrontTools<S> {
             &LotsFilter {
                 account,
                 status: which.word(),
-                symbol: symbol.as_deref(),
+                symbol,
                 since: since.as_deref(),
                 until: until.as_deref(),
             },
@@ -624,15 +627,17 @@ impl<S: Source> WealthfrontTools<S> {
         let read = lots::parse(which, &text).map_err(ToolError::from)?;
 
         // A closed lot is dated by its sale, an open one by its purchase.
-        let day = |l: &lots::Lot| match which {
-            Which::Closed => l.closed.clone().unwrap_or_default(),
-            Which::Open => l.acquired.clone(),
+        let day = |l: &lots::Lot| -> String {
+            match which {
+                Which::Closed => l.closed.clone().unwrap_or_default(),
+                Which::Open => l.acquired.clone(),
+            }
         };
         let mut totals = LotSums::default();
         let mut matched = Vec::new();
         for lot in read.lots {
             let d = day(&lot);
-            if symbol.as_deref().is_some_and(|s| lot.symbol != s)
+            if symbol.is_some_and(|s| !lot.symbol.eq_ignore_ascii_case(s))
                 || since.as_deref().is_some_and(|s| d.as_str() < s)
                 || until.as_deref().is_some_and(|u| d.as_str() > u)
             {
@@ -642,17 +647,17 @@ impl<S: Source> WealthfrontTools<S> {
             matched.push(lot);
         }
         // Newest first: by the day, then the symbol.
-        matched.sort_by(|a, b| day(b).cmp(&day(a)).then_with(|| a.symbol.cmp(&b.symbol)));
-        let cents = |c: Option<i64>| c.map(|c| Money::from_cents(c).amount);
+        matched.sort_by_cached_key(|l| (std::cmp::Reverse(day(l)), l.symbol.clone()));
         ToolOutput::new(&LotsOut {
             account: acct.name.clone(),
             status: which.word().into(),
             as_of: read.as_of,
             cost_basis: Money::from_cents(totals.cost_basis).amount,
-            proceeds: cents(totals.proceeds),
-            realized_gain: cents(totals.realized_gain),
-            market_value: cents(totals.market_value),
-            unrealized_gain: cents(totals.unrealized_gain),
+            proceeds: totals.proceeds.total(),
+            realized_gain: totals.realized_gain.total(),
+            market_value: totals.market_value.total(),
+            unrealized_gain: totals.unrealized_gain.total(),
+            incomplete: totals.incomplete(),
             unreadable: read.unreadable,
             page: page.page(matched, "symbol or since/until")?,
         })
@@ -670,51 +675,87 @@ fn lot_status(raw: Option<&str>) -> Result<Which, ToolError> {
     }
 }
 
-/// Exact sums of the matching lots, in cents. A field no lot carried stays
-/// `None`, so the output leaves it out rather than calling it zero.
+/// One total over the matching lots, in cents, and how many lots had no
+/// value for it. A total some lot is missing from is never shown as one.
+#[derive(Default)]
+struct Total {
+    cents: i64,
+    seen: usize,
+    missing: usize,
+}
+
+impl Total {
+    fn add(&mut self, field: &str, symbol: &str, v: Option<&str>) -> Result<(), ToolError> {
+        let Some(v) = v else {
+            self.missing += 1;
+            return Ok(());
+        };
+        let c = lots::cents(v).ok_or_else(|| {
+            ToolError::upstream(format!("could not add the {field} `{v}` of a {symbol} lot"))
+        })?;
+        self.cents = self
+            .cents
+            .checked_add(c)
+            .ok_or_else(|| ToolError::upstream(format!("the {field} total overflowed")))?;
+        self.seen += 1;
+        Ok(())
+    }
+
+    /// The total, when at least one lot carried the field and none lacked it.
+    fn total(&self) -> Option<String> {
+        (self.seen > 0 && self.missing == 0).then(|| Money::from_cents(self.cents).amount)
+    }
+}
+
+/// Exact sums of the matching lots. A closed lot always has proceeds and a
+/// gain (`lots::parse` computes a blank gain); an open lot can lack a value.
 #[derive(Default)]
 struct LotSums {
     cost_basis: i64,
-    proceeds: Option<i64>,
-    realized_gain: Option<i64>,
-    market_value: Option<i64>,
-    unrealized_gain: Option<i64>,
+    proceeds: Total,
+    realized_gain: Total,
+    market_value: Total,
+    unrealized_gain: Total,
 }
 
 impl LotSums {
     fn add(&mut self, lot: &lots::Lot) -> Result<(), ToolError> {
-        let cents = |field: &str, v: &str| {
-            networth::to_cents(v).ok_or_else(|| {
-                ToolError::upstream(format!(
-                    "could not add the {field} `{v}` of a {} lot",
-                    lot.symbol
-                ))
-            })
-        };
-        let sum = |into: &mut Option<i64>, field: &str, v: &Option<String>| {
-            if let Some(v) = v {
-                let c = cents(field, v)?;
-                let next = into
-                    .unwrap_or(0)
-                    .checked_add(c)
-                    .ok_or_else(|| ToolError::upstream(format!("the {field} total overflowed")))?;
-                *into = Some(next);
-            }
-            Ok::<(), ToolError>(())
-        };
+        let basis = lots::cents(&lot.cost_basis).ok_or_else(|| {
+            ToolError::upstream(format!(
+                "could not add the cost basis `{}` of a {} lot",
+                lot.cost_basis, lot.symbol
+            ))
+        })?;
         self.cost_basis = self
             .cost_basis
-            .checked_add(cents("cost basis", &lot.cost_basis)?)
+            .checked_add(basis)
             .ok_or_else(|| ToolError::upstream("the cost basis total overflowed"))?;
-        sum(&mut self.proceeds, "proceeds", &lot.proceeds)?;
-        sum(&mut self.realized_gain, "realized gain", &lot.realized_gain)?;
-        sum(&mut self.market_value, "market value", &lot.market_value)?;
-        sum(
-            &mut self.unrealized_gain,
-            "unrealized gain",
-            &lot.unrealized_gain,
-        )?;
+        let s = lot.symbol.as_str();
+        if lot.closed.is_some() {
+            self.proceeds.add("proceeds", s, lot.proceeds.as_deref())?;
+            self.realized_gain
+                .add("realized gain", s, lot.realized_gain.as_deref())?;
+        } else {
+            self.market_value
+                .add("market value", s, lot.market_value.as_deref())?;
+            self.unrealized_gain
+                .add("unrealized gain", s, lot.unrealized_gain.as_deref())?;
+        }
         Ok(())
+    }
+
+    /// Lots that lacked a value some total needed: that total is left out.
+    fn incomplete(&self) -> usize {
+        [
+            &self.proceeds,
+            &self.realized_gain,
+            &self.market_value,
+            &self.unrealized_gain,
+        ]
+        .iter()
+        .map(|t| t.missing)
+        .max()
+        .unwrap_or(0)
     }
 }
 

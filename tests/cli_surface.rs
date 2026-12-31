@@ -737,13 +737,25 @@ fn api_raw_reads_with_get_only_before_touching_the_keychain() {
         .args(["api", "GET", "/v1/accounts", "--raw", "--data", "{}"])
         .assert()
         .code(2);
+    wfr()
+        .args(["--json", "api", "GET", "/v1/accounts", "--raw"])
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("drop --json"));
 }
 
 #[test]
-fn lots_csv_and_json_are_refused_together() {
+fn lots_raw_is_refused_with_json_or_every_account() {
     for which in ["closed", "open"] {
+        for flag in ["--raw", "--csv"] {
+            wfr()
+                .args(["--json", "-a", "ACCT-XXXX-0001", "lots", which, flag])
+                .assert()
+                .code(2)
+                .stderr(predicate::str::contains("drop --json"));
+        }
         wfr()
-            .args(["--json", "lots", which, "--csv"])
+            .args(["lots", which, "--raw", "--all-accounts"])
             .assert()
             .code(2);
     }

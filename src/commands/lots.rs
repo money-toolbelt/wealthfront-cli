@@ -5,22 +5,30 @@
 //! and `…/open-tax-lots-csv` answer `text/csv`. `<n>` is the account's
 //! numeric id, not the `ACCB-…` id every other read takes; the numeric id comes
 //! from `GET /api/wealthfront_accounts/all-accounts`, which lists both
-//! (`accountId`, `externalizedAccountId`). `docs/api.md` §4.1 has the shapes.
+//! (`accountId`, `externalizedAccountId`) with each account's `accountType`
+//! and `type`. `docs/api.md` §4.1 has the shapes.
 //!
 //! The closed export is a header and one row per closed lot. The open export
 //! puts one line above its header (the account's masked label and an "as of"
 //! date); the reader finds the header by its column names, takes the date
 //! from that line and keeps nothing else of it.
 
-use pk_cli_core::{output, CliError};
+use pk_cli_core::{output, CliError, Money};
 use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::Value;
 
-use super::Ctx;
+use super::{records, Ctx};
+use crate::client::Wf;
 use crate::csv;
 
 pub const SCHEMA: &str = "tax-lots/v1";
+
+pub const ALL_ACCOUNTS: &str = "/api/wealthfront_accounts/all-accounts";
+
+/// The account kinds (`all-accounts` `type`) that hold securities, and so
+/// tax lots. A cash account answers the header alone; it is not read.
+const LOT_HOLDING: [&str; 2] = ["investment-account", "stock-portfolio-account"];
 
 /// Which export to read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -77,8 +85,6 @@ impl Which {
     }
 }
 
-pub const ALL_ACCOUNTS: &str = "/api/wealthfront_accounts/all-accounts";
-
 // The headers, normalized (`csv::norm_header`): case and spacing do not count.
 const SYMBOL: &str = "symbol";
 const NAME: &str = "display name";
@@ -94,11 +100,21 @@ const UNREALIZED: &str = "unrealized gain/loss";
 // One lot. Dates are ISO, amounts and quantities plain decimal strings (a
 // quantity keeps every decimal place the export gives). `closed`,
 // `proceeds` and `realized_gain` are a closed lot's; `market_value` and
-// `unrealized_gain` an open lot's, on the export's `as_of` day. A field the
-// export did not carry for the row is absent. (Plain comments: doc comments
-// would enter the MCP tool's output schema and its size budget.)
+// `unrealized_gain` an open lot's, on its account's `as_of` day. A gain the
+// export leaves blank is computed from the lot's own two amounts; a field
+// that cannot be read or computed is absent. `account_id` and
+// `account_type` name the account the lot is in (`lots` sets them; the MCP
+// tool, which reads one account, leaves them out of its items and its
+// schema). Plain comments: doc
+// comments would enter the MCP tool's output schema and its size budget.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct Lot {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    pub account_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    pub account_type: Option<String>,
     pub symbol: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
@@ -128,43 +144,93 @@ pub struct Lots {
     pub unreadable: usize,
 }
 
-/// The `tax-lots/v1` document.
-#[derive(Debug, Serialize)]
-pub struct Dto<'a> {
-    pub schema: &'static str,
-    pub account: &'a str,
-    pub status: &'static str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub as_of: Option<&'a str>,
-    pub lots: &'a [Lot],
+/// One account of `all-accounts`, as the lots reads need it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Account {
+    /// The `ACCB-…` id every other read takes.
+    pub id: String,
+    /// The numeric id the export routes take.
+    pub numeric: String,
+    /// `accountType`: JOINT, PERSONAL, IRA_ROTH_NEW, PERSONAL_CASH, ...
+    pub kind: Option<String>,
+    /// `type`: investment-account, stock-portfolio-account, cash-account.
+    pub family: Option<String>,
 }
 
-/// The numeric id for an `ACCB-…` id (or a numeric id passed as is).
-pub(crate) fn numeric_id(all: &Value, account: &str) -> Option<String> {
-    if is_numeric(account) {
-        return Some(account.to_string());
+impl Account {
+    fn holds_lots(&self) -> bool {
+        self.family
+            .as_deref()
+            .is_some_and(|f| LOT_HOLDING.contains(&f))
     }
-    let mut stack = vec![all];
-    while let Some(v) = stack.pop() {
-        match v {
-            Value::Object(m) => {
-                let ext = m.get("externalizedAccountId").and_then(Value::as_str);
-                if ext == Some(account) {
-                    if let Some(id) = m.get("accountId") {
-                        return match id {
-                            Value::Number(n) => Some(n.to_string()),
-                            Value::String(s) if !s.is_empty() => Some(s.clone()),
-                            _ => None,
-                        };
-                    }
-                }
-                stack.extend(m.values());
-            }
-            Value::Array(a) => stack.extend(a.iter()),
-            _ => {}
+}
+
+/// One account's part of a `tax-lots/v1` document.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AccountRead {
+    pub account_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account_type: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub as_of: Option<String>,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub unreadable: usize,
+}
+
+/// The `tax-lots/v1` document: every account read, and their lots, each
+/// lot naming its account.
+#[derive(Debug, Clone, Serialize)]
+pub struct Dto {
+    pub schema: &'static str,
+    pub status: &'static str,
+    pub accounts: Vec<AccountRead>,
+    pub lots: Vec<Lot>,
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
+}
+
+/// Which accounts a read covers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Scope {
+    /// One account, by its `ACCB-…` id or its numeric one.
+    One(String),
+    /// Every account that holds securities.
+    All,
+}
+
+/// Every account `all-accounts` lists. An unrecognized envelope, or a list
+/// whose records carry neither id, is a changed response (exit 5), never
+/// an account that is not there.
+pub fn accounts(all: &Value) -> Result<Vec<Account>, CliError> {
+    let rows = records(all, &["accounts"], "account", ALL_ACCOUNTS)?;
+    let str_of = |v: &Value, k: &str| -> Option<String> {
+        match v.get(k)? {
+            Value::String(s) if !s.trim().is_empty() => Some(s.trim().to_string()),
+            Value::Number(n) => Some(n.to_string()),
+            _ => None,
         }
+    };
+    let list: Vec<Account> = rows
+        .iter()
+        .filter_map(|r| {
+            Some(Account {
+                id: str_of(r, "externalizedAccountId")?,
+                numeric: str_of(r, "accountId")?,
+                kind: str_of(r, "accountType"),
+                family: str_of(r, "type"),
+            })
+        })
+        .collect();
+    if list.is_empty() {
+        return Err(CliError::Upstream(format!(
+            "{ALL_ACCOUNTS} listed no account with both `externalizedAccountId` and \
+             `accountId`: its shape changed; compare `wfr api GET {ALL_ACCOUNTS}` with \
+             docs/api.md §4.1"
+        )));
     }
-    None
+    Ok(list)
 }
 
 fn is_numeric(account: &str) -> bool {
@@ -192,6 +258,16 @@ fn amount(raw: &str) -> Option<String> {
     csv::parse_amount(raw).map(|m| m.amount)
 }
 
+/// Exact cents of a decimal amount string (at most two places).
+pub(crate) fn cents(amount: &str) -> Option<i64> {
+    super::networth::to_cents(amount)
+}
+
+/// `a − b` of two decimal amounts, exact in cents.
+fn difference(a: &str, b: &str) -> Option<String> {
+    Some(Money::from_cents(cents(a)?.checked_sub(cents(b)?)?).amount)
+}
+
 /// Read one export. The header is the first record that names every
 /// required column; a record above it is a preamble, read only for its
 /// "as of" date. No such header is a changed export, never zero lots.
@@ -207,7 +283,7 @@ pub fn parse(which: Which, text: &str) -> Result<Lots, CliError> {
     let Some(header_at) = header_at else {
         return Err(CliError::Upstream(format!(
             "the {0} tax-lot export has no header naming {1}: its format changed; compare \
-             `wfr lots {0} --csv` with docs/api.md §4.1",
+             `wfr lots {0} --raw` with docs/api.md §4.1",
             which.word(),
             required.join(", "),
         )));
@@ -221,7 +297,7 @@ pub fn parse(which: Which, text: &str) -> Result<Lots, CliError> {
     };
     let read = |rec: &[String]| -> Option<Lot> {
         let mut lot = Lot {
-            symbol: cell(rec, SYMBOL)?,
+            symbol: cell(rec, SYMBOL)?.to_ascii_uppercase(),
             name: cell(rec, NAME),
             acquired: csv::parse_date(&cell(rec, ACQUIRED)?)?,
             quantity: quantity(&cell(rec, QUANTITY)?)?,
@@ -230,13 +306,18 @@ pub fn parse(which: Which, text: &str) -> Result<Lots, CliError> {
         };
         match which {
             Which::Closed => {
+                let proceeds = amount(&cell(rec, PROCEEDS)?)?;
                 lot.closed = Some(csv::parse_date(&cell(rec, CLOSED)?)?);
-                lot.proceeds = Some(amount(&cell(rec, PROCEEDS)?)?);
-                lot.realized_gain = cell(rec, REALIZED).and_then(|v| amount(&v));
+                lot.realized_gain = cell(rec, REALIZED)
+                    .and_then(|v| amount(&v))
+                    .or_else(|| difference(&proceeds, &lot.cost_basis));
+                lot.proceeds = Some(proceeds);
             }
             Which::Open => {
                 lot.market_value = cell(rec, MARKET_VALUE).and_then(|v| amount(&v));
-                lot.unrealized_gain = cell(rec, UNREALIZED).and_then(|v| amount(&v));
+                lot.unrealized_gain = cell(rec, UNREALIZED)
+                    .and_then(|v| amount(&v))
+                    .or_else(|| difference(lot.market_value.as_deref()?, &lot.cost_basis));
             }
         }
         Some(lot)
@@ -260,54 +341,115 @@ pub fn parse(which: Which, text: &str) -> Result<Lots, CliError> {
     })
 }
 
-/// The export's text for `account` (an `ACCB-…` id or the numeric one).
-pub fn fetch(ctx: &Ctx, account: &str, which: Which) -> Result<String, CliError> {
-    let wf = ctx.client()?;
-    let id = if is_numeric(account) {
-        account.to_string()
-    } else {
-        let all = wf.get_json(ALL_ACCOUNTS)?;
-        numeric_id(&all, account).ok_or_else(|| {
-            CliError::NotFound(format!(
-                "account {account} is not in {ALL_ACCOUNTS}; list ids with `wfr accounts list`"
-            ))
-        })?
-    };
-    wf.get_text(&format!("/api/wealthfront_accounts/{id}/{}", which.slug()))
+/// The export's route for an account's numeric id.
+fn route(numeric: &str, which: Which) -> String {
+    format!("/api/wealthfront_accounts/{numeric}/{}", which.slug())
 }
 
-pub fn list(ctx: &Ctx, which: Which, raw: bool) -> Result<(), CliError> {
-    let account = ctx.account_id()?.to_string();
-    let text = fetch(ctx, &account, which)?;
+/// One account's export, as text, by its `ACCB-…` id or its numeric one.
+pub fn fetch(ctx: &Ctx, account: &str, which: Which) -> Result<String, CliError> {
+    let wf = ctx.client()?;
+    let numeric = if is_numeric(account) {
+        account.to_string()
+    } else {
+        find(&accounts(&wf.get_json(ALL_ACCOUNTS)?)?, account)?.numeric
+    };
+    wf.get_text(&route(&numeric, which))
+}
+
+/// The account `id` names, by its `ACCB-…` id.
+fn find(list: &[Account], id: &str) -> Result<Account, CliError> {
+    list.iter().find(|a| a.id == id).cloned().ok_or_else(|| {
+        CliError::NotFound(format!(
+            "account {id} is not in {ALL_ACCOUNTS}; list ids with `wfr accounts list`"
+        ))
+    })
+}
+
+/// Read the export of every account `scope` covers into one document.
+/// Every account is read in full or the whole read fails: a document
+/// missing an account's lots would read as that account having none.
+pub fn read(wf: &Wf, which: Which, scope: &Scope) -> Result<Dto, CliError> {
+    let targets: Vec<Account> = match scope {
+        Scope::One(id) if is_numeric(id) => vec![Account {
+            id: id.clone(),
+            numeric: id.clone(),
+            kind: None,
+            family: None,
+        }],
+        Scope::One(id) => vec![find(&accounts(&wf.get_json(ALL_ACCOUNTS)?)?, id)?],
+        Scope::All => accounts(&wf.get_json(ALL_ACCOUNTS)?)?
+            .into_iter()
+            .filter(Account::holds_lots)
+            .collect(),
+    };
+    let mut dto = Dto {
+        schema: SCHEMA,
+        status: which.word(),
+        accounts: Vec::new(),
+        lots: Vec::new(),
+    };
+    for account in targets {
+        let read = parse(which, &wf.get_text(&route(&account.numeric, which))?)?;
+        dto.lots.extend(read.lots.into_iter().map(|mut lot| {
+            lot.account_id = Some(account.id.clone());
+            lot.account_type = account.kind.clone();
+            lot
+        }));
+        dto.accounts.push(AccountRead {
+            account_id: account.id,
+            account_type: account.kind,
+            as_of: read.as_of,
+            unreadable: read.unreadable,
+        });
+    }
+    Ok(dto)
+}
+
+pub fn list(ctx: &Ctx, which: Which, raw: bool, all: bool) -> Result<(), CliError> {
+    // `--json` is global, so clap cannot refuse it beside `--raw`: refused
+    // here, before the keychain or the network.
+    if raw && ctx.json {
+        return Err(CliError::Usage(
+            "--raw prints the export as served, not JSON: drop --json".into(),
+        ));
+    }
+    let scope = if all {
+        Scope::All
+    } else {
+        Scope::One(ctx.account_id()?.to_string())
+    };
     if raw {
-        print!("{text}");
+        let Scope::One(account) = &scope else {
+            unreachable!("clap refuses --raw with --all-accounts");
+        };
+        print!("{}", fetch(ctx, account, which)?);
         return Ok(());
     }
-    let read = parse(which, &text)?;
-    if read.unreadable > 0 && !ctx.quiet {
+    let dto = read(&ctx.client()?, which, &scope)?;
+    let unreadable: usize = dto.accounts.iter().map(|a| a.unreadable).sum();
+    if unreadable > 0 && !ctx.quiet {
         eprintln!(
-            "note: {1} {0} lot row(s) could not be read and are in no lot; compare \
-             `wfr lots {0} --csv` with docs/api.md §4.1",
+            "note: {unreadable} {0} lot row(s) could not be read and are in no lot \
+             (`unreadable` in --json); compare `wfr lots {0} --raw` with docs/api.md §4.1",
             which.word(),
-            read.unreadable,
         );
     }
-    let dto = Dto {
-        schema: SCHEMA,
-        account: &account,
-        status: which.word(),
-        as_of: read.as_of.as_deref(),
-        lots: &read.lots,
-    };
     let value = serde_json::to_value(&dto).unwrap_or_default();
     if ctx.json {
         output::json(&value);
         return Ok(());
     }
     let items = value["lots"].as_array().cloned().unwrap_or_default();
-    output::table(&output::table_view(&items, which.columns()));
-    if let Some(day) = &read.as_of {
-        println!("as of {day}");
+    let mut columns: Vec<&str> = which.columns().to_vec();
+    if all {
+        columns.insert(0, "account_id");
+    }
+    output::table(&output::table_view(&items, &columns));
+    for a in &dto.accounts {
+        if let Some(day) = &a.as_of {
+            println!("{} as of {day}", a.account_id);
+        }
     }
     Ok(())
 }
@@ -339,10 +481,12 @@ mod tests {
                 ..Lot::default()
             }
         );
-        // A gain, and a row with no gain cell: the lot stands, its gain absent.
         assert_eq!(read.lots[1].realized_gain.as_deref(), Some("5.50"));
-        assert_eq!(read.lots[2].realized_gain, None);
+        // No gain cell: computed from the lot's proceeds and basis.
+        assert_eq!(read.lots[2].realized_gain.as_deref(), Some("-1.00"));
         assert_eq!(read.lots[2].quantity, "3");
+        // A lowercase symbol cell reads as the ticker.
+        assert_eq!(read.lots[2].symbol, "AAAA");
     }
 
     #[test]
@@ -350,7 +494,7 @@ mod tests {
         let read = parse(Which::Open, OPEN_CSV).unwrap();
         assert_eq!(read.as_of.as_deref(), Some("2026-06-30"));
         assert_eq!(read.unreadable, 0);
-        assert_eq!(read.lots.len(), 2);
+        assert_eq!(read.lots.len(), 3);
         let first = &read.lots[0];
         assert_eq!(first.symbol, "AAAA");
         assert_eq!(first.name.as_deref(), Some("Example Fund, Class A"));
@@ -360,19 +504,13 @@ mod tests {
         assert_eq!(first.unrealized_gain.as_deref(), Some("10.00"));
         assert_eq!(first.closed, None);
         assert_eq!(first.proceeds, None);
-        let dto = serde_json::to_value(Dto {
-            schema: SCHEMA,
-            account: "ACCT-XXXX-0001",
-            status: "open",
-            as_of: read.as_of.as_deref(),
-            lots: &read.lots,
-        })
-        .unwrap();
-        assert!(
-            !dto.to_string().contains("XXXX0000"),
-            "the first line's account label never reaches the document"
-        );
-        assert!(dto["lots"][0].get("closed").is_none(), "omitted, not null");
+        // No gain cell: computed from value and basis; no value, no gain.
+        assert_eq!(read.lots[1].unrealized_gain.as_deref(), Some("-5.00"));
+        assert_eq!(read.lots[2].market_value, None);
+        assert_eq!(read.lots[2].unrealized_gain, None);
+        let lots = serde_json::to_value(&read.lots).unwrap();
+        assert!(lots[0].get("closed").is_none(), "omitted, not null");
+        assert!(lots[0].get("account_id").is_none(), "set only by `read`");
     }
 
     #[test]
@@ -401,6 +539,7 @@ mod tests {
         assert_eq!(read.lots[0].proceeds.as_deref(), Some("1010.00"));
         assert_eq!(read.lots[0].cost_basis, "1000.00");
         assert_eq!(read.lots[0].acquired, "2026-01-05");
+        assert_eq!(read.lots[0].realized_gain.as_deref(), Some("10.00"));
     }
 
     #[test]
@@ -412,23 +551,139 @@ mod tests {
         }
     }
 
+    /// Built at runtime: a literal id beside its label reads as a real one.
+    fn all_accounts() -> Value {
+        let n = |k: u32| 3_000_000 + k;
+        json!([
+            {"accountId": n(1), "externalizedAccountId": "ACCT-XXXX-0001",
+             "accountType": "PERSONAL_CASH", "type": "cash-account"},
+            {"accountId": n(2).to_string(), "externalizedAccountId": "ACCT-XXXX-0002",
+             "accountType": "JOINT", "type": "investment-account"},
+            {"accountId": n(3), "externalizedAccountId": "ACCT-XXXX-0003",
+             "accountType": "IRA_ROTH_NEW", "type": "investment-account"}
+        ])
+    }
+
     #[test]
-    fn the_numeric_id_is_found_by_the_externalized_one() {
-        // Built at runtime: a literal id beside its label reads as a real one.
-        let (first, second) = (3_000_000 + 1, (3_000_000 + 2).to_string());
-        let all = json!({"accounts": [
-            {"accountId": first, "externalizedAccountId": "ACCT-XXXX-0001"},
-            {"accountId": second, "externalizedAccountId": "ACCT-XXXX-0002"}
-        ]});
-        assert_eq!(
-            numeric_id(&all, "ACCT-XXXX-0001").as_deref(),
-            Some("3000001")
+    fn accounts_are_listed_with_both_ids_and_their_kinds() {
+        let list = accounts(&all_accounts()).unwrap();
+        assert_eq!(list.len(), 3);
+        assert_eq!(list[1].numeric, (3_000_000 + 2).to_string());
+        assert_eq!(list[1].kind.as_deref(), Some("JOINT"));
+        assert!(!list[0].holds_lots() && list[1].holds_lots() && list[2].holds_lots());
+        assert_eq!(find(&list, "ACCT-XXXX-0003").unwrap().numeric, "3000003");
+        assert!(matches!(
+            find(&list, "ACCT-XXXX-0009"),
+            Err(CliError::NotFound(_))
+        ));
+    }
+
+    #[test]
+    fn a_changed_account_list_is_upstream_not_a_missing_account() {
+        for changed in [json!({"other": []}), json!([{"id": 1}]), json!([])] {
+            let err = accounts(&changed).unwrap_err();
+            assert!(matches!(err, CliError::Upstream(_)), "{changed}: {err}");
+        }
+    }
+
+    /// Answer `all-accounts`, then each account's export by its route.
+    fn server(
+        expected: usize,
+        exports: &'static [(&'static str, &'static str)],
+    ) -> (String, std::thread::JoinHandle<Vec<String>>) {
+        let all = all_accounts().to_string();
+        crate::loopback::serve(expected, move |req| {
+            let path = req
+                .split_whitespace()
+                .nth(1)
+                .unwrap_or_default()
+                .to_string();
+            if path == ALL_ACCOUNTS {
+                return crate::loopback::response(
+                    "200 OK",
+                    &["Content-Type: application/json"],
+                    &all,
+                );
+            }
+            match exports.iter().find(|(p, _)| *p == path) {
+                Some((_, body)) => {
+                    crate::loopback::response("200 OK", &["Content-Type: text/csv"], body)
+                }
+                None => crate::loopback::response("404 Not Found", &[], ""),
+            }
+        })
+    }
+
+    #[test]
+    fn every_account_that_holds_securities_is_read_and_tagged() {
+        const EXPORTS: &[(&str, &str)] = &[
+            (
+                "/api/wealthfront_accounts/3000002/open-tax-lots-csv",
+                include_str!("../../tests/fixtures/open-tax-lots.csv"),
+            ),
+            (
+                "/api/wealthfront_accounts/3000003/open-tax-lots-csv",
+                "XXXX0000 as of 06/29/2026\nSymbol,Display Name,Date acquired,Cost Basis,\
+                 Quantity,Market Value,Unrealized Gain/Loss\n",
+            ),
+        ];
+        let (base, handle) = server(3, EXPORTS);
+        let wf = Wf::with_base(base).expect("client builds");
+        let dto = read(&wf, Which::Open, &Scope::All).unwrap();
+        let paths: Vec<String> = handle
+            .join()
+            .unwrap()
+            .iter()
+            .map(|r| r.split_whitespace().nth(1).unwrap_or_default().to_string())
+            .collect();
+        assert_eq!(paths[0], ALL_ACCOUNTS);
+        assert_eq!(paths.len(), 3, "the cash account is not read: {paths:?}");
+        let ids: Vec<&str> = dto.accounts.iter().map(|a| a.account_id.as_str()).collect();
+        assert_eq!(ids, ["ACCT-XXXX-0002", "ACCT-XXXX-0003"]);
+        assert_eq!(dto.accounts[1].as_of.as_deref(), Some("2026-06-29"));
+        assert_eq!(dto.lots.len(), 3);
+        assert!(dto.lots.iter().all(|l| {
+            l.account_id.as_deref() == Some("ACCT-XXXX-0002")
+                && l.account_type.as_deref() == Some("JOINT")
+        }));
+        let v = serde_json::to_value(&dto).unwrap();
+        assert_eq!(v["schema"], SCHEMA);
+        assert!(
+            !v.to_string().contains("XXXX0000"),
+            "the first line's account label never reaches the document"
         );
-        assert_eq!(
-            numeric_id(&all, "ACCT-XXXX-0002").as_deref(),
-            Some("3000002")
+        assert!(
+            v["accounts"][0].get("unreadable").is_none(),
+            "zero is omitted"
         );
-        assert_eq!(numeric_id(&all, "3000009").as_deref(), Some("3000009"));
-        assert_eq!(numeric_id(&all, "ACCT-XXXX-0009"), None);
+    }
+
+    #[test]
+    fn one_account_whose_export_is_missing_fails_the_whole_read() {
+        const EXPORTS: &[(&str, &str)] = &[(
+            "/api/wealthfront_accounts/3000002/closed-tax-lots-csv",
+            include_str!("../../tests/fixtures/closed-tax-lots.csv"),
+        )];
+        let (base, handle) = server(3, EXPORTS);
+        let wf = Wf::with_base(base).expect("client builds");
+        let err = read(&wf, Which::Closed, &Scope::All).unwrap_err();
+        assert!(matches!(err, CliError::NotFound(_)), "{err}");
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn one_account_by_its_id_reads_its_export_and_counts_unreadable_rows() {
+        const EXPORTS: &[(&str, &str)] = &[(
+            "/api/wealthfront_accounts/3000002/closed-tax-lots-csv",
+            include_str!("../../tests/fixtures/closed-tax-lots.csv"),
+        )];
+        let (base, handle) = server(2, EXPORTS);
+        let wf = Wf::with_base(base).expect("client builds");
+        let dto = read(&wf, Which::Closed, &Scope::One("ACCT-XXXX-0002".into())).unwrap();
+        handle.join().unwrap();
+        assert_eq!(dto.lots.len(), 3);
+        assert_eq!(dto.accounts[0].unreadable, 1);
+        let v = serde_json::to_value(&dto).unwrap();
+        assert_eq!(v["accounts"][0]["unreadable"], 1);
     }
 }

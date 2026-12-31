@@ -671,13 +671,29 @@ Symbol,Display Name,Date acquired,Cost Basis,Quantity,Market Value,Unrealized Ga
 ```
 
 `Display Name` is quoted when it holds a comma. `wfr lots closed|open --json`
-answers `tax-lots/v1`: `{schema, account, status, as_of?, lots[]}`, each lot
-`{symbol, name?, acquired, closed?, quantity, cost_basis, proceeds?,
-realized_gain?, market_value?, unrealized_gain?}`. The reader finds the header
-by its column names (any case, any order) and refuses an export with none;
-a row missing a required cell is counted on stderr and left out. `--csv`
-prints the export as served, and `wfr api GET <path> --raw` does the same for
-any text route.
+answers `tax-lots/v1`:
+
+```
+{schema, status, accounts: [{account_id, account_type?, as_of?, unreadable?}],
+ lots: [{account_id, account_type?, symbol, name?, acquired, closed?, quantity,
+         cost_basis, proceeds?, realized_gain?, market_value?, unrealized_gain?}]}
+```
+
+`-a <ID>` reads one account; `--all-accounts` reads every account whose
+`all-accounts` `type` is `investment-account` or `stock-portfolio-account`
+(a cash account has no lots), so an IRA's purchases are in the same document
+as a taxable account's sales. `account_type` is the account's `accountType`
+(`JOINT`, `PERSONAL`, `IRA_ROTH_NEW`, ...). Every account is read in full or
+the command fails: a document without an account's lots would read as that
+account having none. An `all-accounts` answer with no record carrying both ids
+is a changed response (exit 5), not a missing account (exit 4).
+
+The reader finds the header by its column names (any case, any order) and
+refuses an export with none. A row missing a required cell is left out and
+counted in its account's `unreadable`. A blank gain cell is computed from the
+lot's own proceeds (or market value) and basis; a symbol is upper-cased.
+`--raw` (alias `--csv`) prints one account's export as served, and `wfr api
+GET <path> --raw` does the same for any text route; both refuse `--json`.
 
 **The QFX export is the most under-appreciated finding here**: it is a native,
 structured, account-scoped, date-ranged export covering investment accounts.

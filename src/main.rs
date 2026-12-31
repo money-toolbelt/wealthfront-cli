@@ -141,8 +141,14 @@ enum LotsCmd {
 #[derive(clap::Args, Debug)]
 struct LotsArgs {
     /// Print the export exactly as Wealthfront serves it (CSV).
-    #[arg(long, conflicts_with = "json")]
-    csv: bool,
+    /// Refused with `--json`, which is global, so the check is in
+    /// `lots::list`, before any read.
+    #[arg(long, alias = "csv", conflicts_with = "all_accounts")]
+    raw: bool,
+    /// Every account that holds securities, each lot naming its account
+    /// (`-a` is not read).
+    #[arg(long)]
+    all_accounts: bool,
 }
 
 #[derive(clap::Args, Debug)]
@@ -151,6 +157,8 @@ struct WfrApiArgs {
     api: ApiArgs,
     /// Print the body as text, unparsed: for an export that is not JSON (a
     /// CSV). GET only; a sign-in page still reads as an expired session.
+    /// Refused with `--json` too, before any read (`--json` is global, so
+    /// clap cannot see the conflict).
     #[arg(long, conflicts_with = "data")]
     raw: bool,
 }
@@ -307,10 +315,10 @@ fn run(cli: &Cli, matches: &clap::ArgMatches) -> Result<(), CliError> {
             commands::documents::download(&ctx, id, output.as_deref())
         }
         Command::Lots(LotsCmd::Closed(a)) => {
-            commands::lots::list(&ctx, commands::lots::Which::Closed, a.csv)
+            commands::lots::list(&ctx, commands::lots::Which::Closed, a.raw, a.all_accounts)
         }
         Command::Lots(LotsCmd::Open(a)) => {
-            commands::lots::list(&ctx, commands::lots::Which::Open, a.csv)
+            commands::lots::list(&ctx, commands::lots::Which::Open, a.raw, a.all_accounts)
         }
         Command::Api(WfrApiArgs { api: args, raw }) => {
             // Validate before touching the keychain, so a bad method never
@@ -318,6 +326,11 @@ fn run(cli: &Cli, matches: &clap::ArgMatches) -> Result<(), CliError> {
             let method = args.parsed_method()?;
             let body = args.parsed_body()?;
             if *raw {
+                if ctx.json {
+                    return Err(CliError::Usage(
+                        "--raw prints the body as served, not JSON: drop --json".into(),
+                    ));
+                }
                 if method != reqwest::Method::GET {
                     return Err(CliError::Usage(format!(
                         "--raw reads with GET only, not {method}"

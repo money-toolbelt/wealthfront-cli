@@ -251,7 +251,7 @@ impl Wf {
     /// Build a client against an explicit base URL. Production callers go
     /// through [`Wf::new`]; this seam exists for the loopback fake-server unit
     /// tests (the same pattern as sofi-cli's `with_base`).
-    fn with_base(base: String) -> Result<Self, CliError> {
+    pub(crate) fn with_base(base: String) -> Result<Self, CliError> {
         let jar = Arc::new(Jar::default());
         // No redirect to another host, for any request. reqwest re-sends a body on a 307 or 308,
         // and a password or a code can be in one, and it keeps `x-csrf-token` on every hop.
@@ -1359,6 +1359,51 @@ mod tests {
             crate::loopback::header(&requests[0], "accept"),
             Some("text/csv")
         );
+    }
+
+    /// Every failure status is an error of its kind, never a body returned
+    /// as data: a 500 whose body looks like a CSV included.
+    #[test]
+    fn get_text_maps_each_failure_status_to_its_error() {
+        type Case = (&'static str, &'static str, fn(&CliError) -> bool);
+        let cases: [Case; 4] = [
+            ("401 Unauthorized", "", |e| e.is_auth()),
+            ("403 Forbidden", "{}", |e| e.is_auth()),
+            (
+                "500 Internal Server Error",
+                "A,B\n1,2\n",
+                |e| matches!(e, CliError::Upstream(m) if m.contains("HTTP 500")),
+            ),
+            ("503 Service Unavailable", "", |e| {
+                matches!(e, CliError::Upstream(_))
+            }),
+        ];
+        for (status, body, kind) in cases {
+            let (base, handle) = crate::loopback::serve(1, move |_| {
+                crate::loopback::response(status, &["Content-Type: text/csv"], body)
+            });
+            let wf = Wf::with_base(base).expect("client builds");
+            let err = wf.get_text("/export.csv").unwrap_err();
+            assert!(kind(&err), "{status}: {err:?}");
+            handle.join().expect("server thread");
+        }
+    }
+
+    /// An expired session is redirected to the sign-in page, which answers
+    /// 200: the landing URL says expired before the body is read.
+    #[test]
+    fn get_text_reads_a_redirect_to_the_sign_in_page_as_expired() {
+        let (base, handle) = crate::loopback::serve(2, move |req| {
+            if req.starts_with("GET /export.csv") {
+                crate::loopback::response("302 Found", &["Location: /login"], "")
+            } else {
+                crate::loopback::response("200 OK", &["Content-Type: text/csv"], "A,B\n")
+            }
+        });
+        let wf = Wf::with_base(base).expect("client builds");
+        let err = wf.get_text("/export.csv").unwrap_err();
+        assert!(err.is_auth(), "{err:?}");
+        handle.join().expect("server thread");
     }
 
     #[test]

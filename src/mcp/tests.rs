@@ -519,9 +519,10 @@ fn closed_lots_are_newest_first_with_totals_over_every_match() {
     assert_eq!(field(&out["items"], "symbol"), ["AAAA", "AAAA", "BBBB"]);
     assert_eq!(out["cost_basis"], "180.00");
     assert_eq!(out["proceeds"], "174.50");
-    // The one lot with no gain cell adds nothing to the gain.
-    assert_eq!(out["realized_gain"], "-4.50");
+    // The lot with no gain cell adds its proceeds less its basis.
+    assert_eq!(out["realized_gain"], "-5.50");
     assert_eq!(out["unreadable"], 1);
+    assert!(out.get("incomplete").is_none());
     assert!(out.get("market_value").is_none(), "omitted, not zero");
     assert_eq!(
         t.source().calls(),
@@ -548,10 +549,22 @@ fn open_lots_carry_their_values_and_date() {
     let r = call(&t, LOTS_TOOL, json!({"account": JOINT, "status": "open"}));
     let out = assert_fits(&t, LOTS_TOOL, &r);
     assert_eq!(out["as_of"], "2026-06-30");
+    assert_eq!(out["cost_basis"], "340.00");
+    // One lot has no value: no value or gain total, and the count says so.
+    assert!(out.get("market_value").is_none());
+    assert!(out.get("unrealized_gain").is_none());
+    assert_eq!(out["incomplete"], 1);
+    assert!(out.get("proceeds").is_none());
+    assert_eq!(field(&out["items"], "symbol"), ["CCCC", "BBBB", "AAAA"]);
+    // Narrowed to the lots that carry a value, the totals come back.
+    let r = call(
+        &t,
+        LOTS_TOOL,
+        json!({"account": JOINT, "status": "open", "until": "2026-06-01"}),
+    );
+    let out = assert_fits(&t, LOTS_TOOL, &r);
     assert_eq!(out["market_value"], "305.00");
     assert_eq!(out["unrealized_gain"], "5.00");
-    assert!(out.get("proceeds").is_none());
-    assert_eq!(field(&out["items"], "symbol"), ["BBBB", "AAAA"]);
 }
 
 #[test]
