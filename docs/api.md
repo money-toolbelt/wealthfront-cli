@@ -656,9 +656,10 @@ Closed Date,Symbol,Date acquired,Quantity,Cost Basis,Total Proceeds,Realized Gai
 ```
 
 ISO dates, plain decimals, a minus sign on a loss, quantities to eight
-decimal places. `Realized Gain/Loss` is the proceeds less the basis, rounded
-by Wealthfront: a live row has differed from that difference by a few cents.
-No column carries a wash-sale adjustment.
+decimal places. `Realized Gain/Loss` is Wealthfront's own figure for the lot,
+which can differ from proceeds less basis by rounding; a consumer that needs
+the arithmetic exact should compute it from those two columns. No column
+carries a wash-sale adjustment.
 
 The open export puts **one line above its header**: the account's masked
 label and an "as of" date (`MM/DD/YYYY`). `wfr lots open` reads only the date
