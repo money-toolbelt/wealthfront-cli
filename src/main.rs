@@ -77,6 +77,9 @@ enum Command {
     /// Statements and tax documents (documents/v1).
     #[command(subcommand)]
     Documents(DocumentsCmd),
+    /// Tax lots, closed (realized) or open (tax-lots/v1).
+    #[command(subcommand)]
+    Lots(LotsCmd),
     /// Parse a Wealthfront export offline — no credential, no network.
     #[command(subcommand)]
     Import(ImportCmd),
@@ -125,6 +128,21 @@ enum DocumentsCmd {
         #[arg(short, long, value_name = "PATH")]
         output: Option<std::path::PathBuf>,
     },
+}
+
+#[derive(Subcommand, Debug)]
+enum LotsCmd {
+    /// Closed lots: each sale's dates, proceeds, basis and gain or loss.
+    Closed(LotsArgs),
+    /// Open lots: what is still held, with its basis.
+    Open(LotsArgs),
+}
+
+#[derive(clap::Args, Debug)]
+struct LotsArgs {
+    /// Print the export exactly as Wealthfront serves it (CSV).
+    #[arg(long, conflicts_with = "json")]
+    csv: bool,
 }
 
 #[derive(Subcommand, Debug)]
@@ -276,6 +294,12 @@ fn run(cli: &Cli, matches: &clap::ArgMatches) -> Result<(), CliError> {
         Command::Documents(DocumentsCmd::List(range)) => commands::documents::list(&ctx, range),
         Command::Documents(DocumentsCmd::Download { id, output }) => {
             commands::documents::download(&ctx, id, output.as_deref())
+        }
+        Command::Lots(LotsCmd::Closed(a)) => {
+            commands::lots::list(&ctx, commands::lots::Which::Closed, a.csv)
+        }
+        Command::Lots(LotsCmd::Open(a)) => {
+            commands::lots::list(&ctx, commands::lots::Which::Open, a.csv)
         }
         Command::Api(args) => {
             // Validate before touching the keychain, so a bad method never

@@ -16,6 +16,7 @@ pub mod accounts;
 pub mod auth;
 pub mod documents;
 pub mod import;
+pub mod lots;
 pub mod networth;
 pub mod overviews;
 pub mod transactions;

@@ -509,6 +509,40 @@ impl Wf {
         out
     }
 
+    /// Fetch a text export (a CSV), refusing a login page or an HTML body.
+    ///
+    /// The same positive-signal rule as [`Wf::download`]: an expired session
+    /// answers 200 with the sign-in page, so a body that starts with `<` is
+    /// session expiry, never data.
+    pub fn get_text(&self, path: &str) -> Result<String, CliError> {
+        let req = self.http.get(self.url(path)).header("Accept", "text/csv");
+        let resp = self.with_csrf(req).send()?;
+        let status = resp.status();
+        if is_login_url(resp.url().as_str()) || status.as_u16() == 401 {
+            return Err(expired());
+        }
+        if status.as_u16() == 403 {
+            return Err(refused(&resp.text().unwrap_or_default(), None).into());
+        }
+        if status.as_u16() == 404 {
+            return Err(CliError::NotFound(format!("{path} (HTTP 404)")));
+        }
+        let text = resp
+            .text()
+            .map_err(|e| CliError::Upstream(format!("reading {path}: {}", e.without_url())))?;
+        if !status.is_success() {
+            return Err(CliError::Upstream(format!(
+                "Wealthfront returned HTTP {} for {path}",
+                status.as_u16()
+            )));
+        }
+        if text.trim_start().starts_with('<') {
+            return Err(expired());
+        }
+        self.sync_session();
+        Ok(text)
+    }
+
     /// Fetch document bytes, refusing anything that isn't actually a file.
     ///
     /// The magic-number check is the positive confirmation signal: an expired
