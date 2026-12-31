@@ -84,7 +84,7 @@ enum Command {
     #[command(subcommand)]
     Import(ImportCmd),
     /// Raw authenticated passthrough, for discovering real response shapes.
-    Api(ApiArgs),
+    Api(WfrApiArgs),
     /// Update to the latest release from GitHub.
     SelfUpdate(SelfUpdateArgs),
     /// Print a shell completion script.
@@ -143,6 +143,16 @@ struct LotsArgs {
     /// Print the export exactly as Wealthfront serves it (CSV).
     #[arg(long, conflicts_with = "json")]
     csv: bool,
+}
+
+#[derive(clap::Args, Debug)]
+struct WfrApiArgs {
+    #[command(flatten)]
+    api: ApiArgs,
+    /// Print the body as text, unparsed: for an export that is not JSON (a
+    /// CSV). GET only; a sign-in page still reads as an expired session.
+    #[arg(long, conflicts_with = "data")]
+    raw: bool,
 }
 
 #[derive(Subcommand, Debug)]
@@ -239,6 +249,7 @@ fn run(cli: &Cli, matches: &clap::ArgMatches) -> Result<(), CliError> {
                     "net-worth",
                     "transactions",
                     "documents",
+                    "lots",
                     "import",
                     "api",
                     "mcp",
@@ -301,11 +312,20 @@ fn run(cli: &Cli, matches: &clap::ArgMatches) -> Result<(), CliError> {
         Command::Lots(LotsCmd::Open(a)) => {
             commands::lots::list(&ctx, commands::lots::Which::Open, a.csv)
         }
-        Command::Api(args) => {
+        Command::Api(WfrApiArgs { api: args, raw }) => {
             // Validate before touching the keychain, so a bad method never
             // prompts for credentials.
             let method = args.parsed_method()?;
             let body = args.parsed_body()?;
+            if *raw {
+                if method != reqwest::Method::GET {
+                    return Err(CliError::Usage(format!(
+                        "--raw reads with GET only, not {method}"
+                    )));
+                }
+                print!("{}", ctx.client()?.get_text(&args.path)?);
+                return Ok(());
+            }
             let v = ctx.client()?.api(method, &args.path, body)?;
             output::json(&v);
             Ok(())

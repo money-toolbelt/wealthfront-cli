@@ -91,6 +91,7 @@ unattended. Therefore:
 | `src/commands/import.rs` | the verified CSV importer |
 | `src/commands/{accounts,transactions,documents}.rs` | all read the **VERIFIED-LIVE** API (accounts, activity, statements + downloads) |
 | `src/commands/overviews.rs` | the shared `overviews2` reading (envelope + field readers) that `accounts` and `net-worth` are both views over |
+| `src/commands/lots.rs` | `lots closed\|open`: the two tax-lot CSV exports (**VERIFIED-LIVE** 2026-12-30, `docs/api.md` §4.1), read into `tax-lots/v1`; the numeric account id from `all-accounts` |
 | `src/commands/networth.rs` | `net-worth/v1` rollup of the shared overviews reading — **VERIFIED-LIVE** (2026-08-24 owner smoke) |
 | `src/commands/mod.rs` | tolerant JSON field-picking shared by those reads |
 | `src/loopback.rs` | test-only: the std loopback HTTP server the unit tests answer the client's requests from |
@@ -161,11 +162,14 @@ and "the shape changed" must not look identical.
 
 ## MCP tools
 
-`wfr mcp` (src/mcp.rs) serves three read-only tools under cli-common's MCP
+`wfr mcp` (src/mcp.rs) serves four read-only tools under cli-common's MCP
 profile (DESIGN.md §1.9): `wealthfront_accounts` (each account's value and
 their total), `wealthfront_activity` (the feed's transactions over a date
-range) and `wealthfront_documents` (statements and trade confirmations,
-listed, never downloaded). They read through the `Source` trait;
+range), `wealthfront_documents` (statements and trade confirmations,
+listed, never downloaded) and `wealthfront_tax_lots` (one account's closed
+or open tax lots, with totals). The `Lot` DTO's field notes are plain
+comments, not doc comments: a doc comment enters the tool's output schema
+and its size budget. They read through the `Source` trait;
 `LiveSource` wraps the same `Ctx` and fetchers the commands use, one read at
 a time, because each successful read writes a rotated session cookie back to
 the keychain and two at once could leave the older rotation stored. The

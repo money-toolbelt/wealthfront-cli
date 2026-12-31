@@ -1330,6 +1330,48 @@ mod tests {
         handle.join().expect("server thread");
     }
 
+    /// A CSV export is read as text with the session's CSRF header; the
+    /// sign-in page an expired session answers 200 with is never data.
+    #[test]
+    fn get_text_returns_a_csv_and_refuses_an_html_body() {
+        let (base, handle) = crate::loopback::serve(2, move |req| {
+            if req.starts_with("GET /export.csv") {
+                crate::loopback::response("200 OK", &["Content-Type: text/csv"], "A,B\n1,2\n")
+            } else {
+                crate::loopback::response(
+                    "200 OK",
+                    &["Content-Type: text/html"],
+                    "  <!DOCTYPE html><html></html>",
+                )
+            }
+        });
+        let wf = Wf::from_bundle_at(base, "xsrf=tok%3D1").expect("client builds");
+        assert_eq!(wf.get_text("/export.csv").unwrap(), "A,B\n1,2\n");
+        let err = wf.get_text("/page").unwrap_err();
+        assert!(err.is_auth(), "an HTML body is an expired session: {err}");
+        let requests = handle.join().expect("server thread");
+        assert_eq!(
+            crate::loopback::header(&requests[0], "x-csrf-token"),
+            Some("tok=1"),
+            "the URL-decoded xsrf cookie rides the read"
+        );
+        assert_eq!(
+            crate::loopback::header(&requests[0], "accept"),
+            Some("text/csv")
+        );
+    }
+
+    #[test]
+    fn get_text_names_a_missing_export() {
+        let (base, handle) = crate::loopback::serve(1, move |_| {
+            crate::loopback::response("404 Not Found", &[], "")
+        });
+        let wf = Wf::with_base(base).expect("client builds");
+        let err = wf.get_text("/missing.csv").unwrap_err();
+        assert!(matches!(err, CliError::NotFound(_)), "{err}");
+        handle.join().expect("server thread");
+    }
+
     #[test]
     fn login_sends_the_decoded_login_xsrf_handshake_offline() {
         // End-to-end through the real `login()` against a loopback server: the

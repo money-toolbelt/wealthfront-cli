@@ -28,6 +28,7 @@ const COMMANDS: &[&str] = &[
     "net-worth",
     "transactions",
     "documents",
+    "lots",
     "import",
     "api",
     "mcp",
@@ -68,6 +69,8 @@ fn nested_subcommand_help_renders() {
         ("transactions", "list"),
         ("documents", "list"),
         ("documents", "download"),
+        ("lots", "closed"),
+        ("lots", "open"),
         ("import", "csv"),
     ] {
         wfr().args([group, sub, "--help"]).assert().success();
@@ -436,6 +439,7 @@ fn info_emits_cli_info_v1() {
         "net-worth",
         "transactions",
         "documents",
+        "lots",
         "import",
         "api",
         "mcp",
@@ -721,6 +725,28 @@ fn api_rejects_a_bad_method_before_touching_the_keychain() {
         .args(["--json", "api", "FETCH", "/v1/accounts"])
         .assert()
         .code(2);
+}
+
+#[test]
+fn api_raw_reads_with_get_only_before_touching_the_keychain() {
+    wfr()
+        .args(["--json", "api", "POST", "/v1/accounts", "--raw"])
+        .assert()
+        .code(2);
+    wfr()
+        .args(["api", "GET", "/v1/accounts", "--raw", "--data", "{}"])
+        .assert()
+        .code(2);
+}
+
+#[test]
+fn lots_csv_and_json_are_refused_together() {
+    for which in ["closed", "open"] {
+        wfr()
+            .args(["--json", "lots", which, "--csv"])
+            .assert()
+            .code(2);
+    }
 }
 
 #[test]

@@ -2,11 +2,13 @@
 //! (cli-common DESIGN.md §1.9, the MCP profile), for Claude Code, Claude
 //! Desktop and any MCP client.
 //!
-//! Three read-only tools over the same reads and mappers the commands use:
+//! Four read-only tools over the same reads and mappers the commands use:
 //! `wealthfront_accounts` (every account's value and their total, the
 //! `net-worth` rollup), `wealthfront_activity` (the activity feed's
-//! transactions over a date range) and `wealthfront_documents` (statements
-//! and trade confirmations, listed, never downloaded). Every read is a GET:
+//! transactions over a date range), `wealthfront_documents` (statements
+//! and trade confirmations, listed, never downloaded) and
+//! `wealthfront_tax_lots` (an account's closed or open tax lots, the
+//! `lots` exports). Every read is a GET:
 //! no tool changes anything at Wealthfront.
 //!
 //! Provider access goes through [`Source`], the per-target seam of
@@ -28,11 +30,13 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::commands::lots::{self, Which};
 use crate::commands::{documents, networth, overviews, pick_str, transactions, Ctx};
 
 pub const ACCOUNTS_TOOL: &str = "wealthfront_accounts";
 pub const ACTIVITY_TOOL: &str = "wealthfront_activity";
 pub const DOCUMENTS_TOOL: &str = "wealthfront_documents";
+pub const LOTS_TOOL: &str = "wealthfront_tax_lots";
 
 /// What a sign-in failure asks of the user. The verified sign-in is the
 /// browser one; the bare `wfr auth login` the profile's standard remedy
@@ -52,6 +56,8 @@ pub trait Source {
     async fn activity(&self, account_id: &str) -> Result<Vec<Value>, CliError>;
     /// Every statement and trade-confirmation record.
     async fn documents(&self) -> Result<Vec<Value>, CliError>;
+    /// One account's closed or open tax-lot export, as text (a CSV).
+    async fn tax_lots(&self, account_id: &str, which: Which) -> Result<String, CliError>;
 }
 
 /// The live API, through the same [`Ctx`] and fetchers the commands use.
@@ -97,6 +103,10 @@ impl Source for LiveSource {
 
     async fn documents(&self) -> Result<Vec<Value>, CliError> {
         self.with_ctx(documents::fetch_raw)
+    }
+
+    async fn tax_lots(&self, account_id: &str, which: Which) -> Result<String, CliError> {
+        self.with_ctx(|ctx| lots::fetch(ctx, account_id, which))
     }
 }
 
@@ -288,6 +298,60 @@ pub struct DocumentsOut {
     pub page: Page<DocumentItem>,
 }
 
+// ---- wealthfront_tax_lots ---------------------------------------------------
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct LotsArgs {
+    /// Its name or id.
+    pub account: String,
+    /// closed (default) or open.
+    #[serde(default)]
+    pub status: Option<String>,
+    /// Only this ticker.
+    #[serde(default)]
+    pub symbol: Option<String>,
+    /// Sold (closed) or bought (open) from, YYYY-MM-DD.
+    #[serde(default)]
+    pub since: Option<String>,
+    /// Through, YYYY-MM-DD.
+    #[serde(default)]
+    pub until: Option<String>,
+    #[serde(flatten)]
+    pub list: ListArgs,
+}
+
+#[derive(Serialize)]
+struct LotsFilter<'a> {
+    account: &'a str,
+    status: &'a str,
+    symbol: Option<&'a str>,
+    since: Option<&'a str>,
+    until: Option<&'a str>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct LotsOut {
+    pub account: String,
+    pub status: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub as_of: Option<String>,
+    /// Totals: every matching lot.
+    pub cost_basis: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub proceeds: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub realized_gain: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub market_value: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unrealized_gain: Option<String>,
+    /// Rows not read: in no total.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub unreadable: usize,
+    #[serde(flatten)]
+    pub page: Page<lots::Lot>,
+}
+
 // ---- the toolset ------------------------------------------------------------
 
 impl<S: Source> Toolset for WealthfrontTools<S> {
@@ -338,6 +402,15 @@ impl<S: Source> Toolset for WealthfrontTools<S> {
             )
             .input::<DocumentsArgs>()
             .output::<DocumentsOut>(),
+            ToolDef::read(
+                LOTS_TOOL,
+                "Wealthfront tax lots",
+                "Lists a Wealthfront investment account's tax lots: closed (sale dates, quantity, \
+                 basis, proceeds, gain) or open (held: basis, value). For realized gains, harvested \
+                 losses or wash sales. Narrow with symbol or since/until.",
+            )
+            .input::<LotsArgs>()
+            .output::<LotsOut>(),
         ]
     }
 
@@ -346,6 +419,7 @@ impl<S: Source> Toolset for WealthfrontTools<S> {
             ACCOUNTS_TOOL => self.accounts(parse_args(args)?).await,
             ACTIVITY_TOOL => self.activity(parse_args(args)?).await,
             DOCUMENTS_TOOL => self.documents(parse_args(args)?).await,
+            LOTS_TOOL => self.tax_lots(parse_args(args)?).await,
             other => Err(ToolError::other(format!("no handler for {other}"))),
         }
     }
@@ -504,6 +578,143 @@ impl<S: Source> WealthfrontTools<S> {
             // Newest first; undated last.
             page: page.page(matched, Order::Descending, "type or since/until")?,
         })
+    }
+}
+
+impl<S: Source> WealthfrontTools<S> {
+    async fn tax_lots(&self, args: LotsArgs) -> Result<ToolOutput, ToolError> {
+        let which = lot_status(non_empty(args.status.as_deref()))?;
+        let symbol = non_empty(args.symbol.as_deref()).map(str::to_ascii_uppercase);
+        let since = date_arg("since", non_empty(args.since.as_deref()))?;
+        let until = date_arg("until", non_empty(args.until.as_deref()))?;
+        if let (Some(s), Some(u)) = (&since, &until) {
+            if s > u {
+                return Err(ToolError::usage(format!(
+                    "since ({s}) is after until ({u})"
+                )));
+            }
+        }
+        let account = args.account.trim();
+        let page = PageRequest::new(
+            &args.list,
+            &LotsFilter {
+                account,
+                status: which.word(),
+                symbol: symbol.as_deref(),
+                since: since.as_deref(),
+                until: until.as_deref(),
+            },
+        )?;
+
+        let records = self.source.accounts().await.map_err(tool_err)?;
+        let all = account_refs(&records)?;
+        let hit = pick(&all, Some(account))?;
+        let [acct] = hit.as_slice() else {
+            return Err(ToolError::usage(format!(
+                "`{account}` names {} accounts; call again with one account's id",
+                hit.len()
+            ))
+            .with_fix("wealthfront_accounts with response_format detailed lists the ids"));
+        };
+        let text = self
+            .source
+            .tax_lots(&acct.id, which)
+            .await
+            .map_err(tool_err)?;
+        let read = lots::parse(which, &text).map_err(ToolError::from)?;
+
+        // A closed lot is dated by its sale, an open one by its purchase.
+        let day = |l: &lots::Lot| match which {
+            Which::Closed => l.closed.clone().unwrap_or_default(),
+            Which::Open => l.acquired.clone(),
+        };
+        let mut totals = LotSums::default();
+        let mut matched = Vec::new();
+        for lot in read.lots {
+            let d = day(&lot);
+            if symbol.as_deref().is_some_and(|s| lot.symbol != s)
+                || since.as_deref().is_some_and(|s| d.as_str() < s)
+                || until.as_deref().is_some_and(|u| d.as_str() > u)
+            {
+                continue;
+            }
+            totals.add(&lot)?;
+            matched.push(lot);
+        }
+        // Newest first: by the day, then the symbol.
+        matched.sort_by(|a, b| day(b).cmp(&day(a)).then_with(|| a.symbol.cmp(&b.symbol)));
+        let cents = |c: Option<i64>| c.map(|c| Money::from_cents(c).amount);
+        ToolOutput::new(&LotsOut {
+            account: acct.name.clone(),
+            status: which.word().into(),
+            as_of: read.as_of,
+            cost_basis: Money::from_cents(totals.cost_basis).amount,
+            proceeds: cents(totals.proceeds),
+            realized_gain: cents(totals.realized_gain),
+            market_value: cents(totals.market_value),
+            unrealized_gain: cents(totals.unrealized_gain),
+            unreadable: read.unreadable,
+            page: page.page(matched, "symbol or since/until")?,
+        })
+    }
+}
+
+/// `closed` (the default) or `open`; anything else names both.
+fn lot_status(raw: Option<&str>) -> Result<Which, ToolError> {
+    match raw.map(str::to_ascii_lowercase).as_deref() {
+        None | Some("closed") => Ok(Which::Closed),
+        Some("open") => Ok(Which::Open),
+        Some(other) => Err(ToolError::usage(format!(
+            "status is closed or open, not `{other}`"
+        ))),
+    }
+}
+
+/// Exact sums of the matching lots, in cents. A field no lot carried stays
+/// `None`, so the output leaves it out rather than calling it zero.
+#[derive(Default)]
+struct LotSums {
+    cost_basis: i64,
+    proceeds: Option<i64>,
+    realized_gain: Option<i64>,
+    market_value: Option<i64>,
+    unrealized_gain: Option<i64>,
+}
+
+impl LotSums {
+    fn add(&mut self, lot: &lots::Lot) -> Result<(), ToolError> {
+        let cents = |field: &str, v: &str| {
+            networth::to_cents(v).ok_or_else(|| {
+                ToolError::upstream(format!(
+                    "could not add the {field} `{v}` of a {} lot",
+                    lot.symbol
+                ))
+            })
+        };
+        let sum = |into: &mut Option<i64>, field: &str, v: &Option<String>| {
+            if let Some(v) = v {
+                let c = cents(field, v)?;
+                let next = into
+                    .unwrap_or(0)
+                    .checked_add(c)
+                    .ok_or_else(|| ToolError::upstream(format!("the {field} total overflowed")))?;
+                *into = Some(next);
+            }
+            Ok::<(), ToolError>(())
+        };
+        self.cost_basis = self
+            .cost_basis
+            .checked_add(cents("cost basis", &lot.cost_basis)?)
+            .ok_or_else(|| ToolError::upstream("the cost basis total overflowed"))?;
+        sum(&mut self.proceeds, "proceeds", &lot.proceeds)?;
+        sum(&mut self.realized_gain, "realized gain", &lot.realized_gain)?;
+        sum(&mut self.market_value, "market value", &lot.market_value)?;
+        sum(
+            &mut self.unrealized_gain,
+            "unrealized gain",
+            &lot.unrealized_gain,
+        )?;
+        Ok(())
     }
 }
 

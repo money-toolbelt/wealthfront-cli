@@ -93,6 +93,15 @@ impl Source for Fixtures {
         self.record("documents".into())?;
         Ok(self.documents.clone())
     }
+
+    async fn tax_lots(&self, account_id: &str, which: Which) -> Result<String, CliError> {
+        self.record(format!("tax_lots:{account_id}:{}", which.word()))?;
+        Ok(match which {
+            Which::Closed => include_str!("../../tests/fixtures/closed-tax-lots.csv"),
+            Which::Open => include_str!("../../tests/fixtures/open-tax-lots.csv"),
+        }
+        .to_string())
+    }
 }
 
 fn tools() -> WealthfrontTools<Fixtures> {
@@ -131,7 +140,7 @@ fn the_tools_conform_to_the_mcp_profile() {
 fn the_definitions_stay_small() {
     let t = tools();
     let mut total = 0;
-    for name in [ACCOUNTS_TOOL, ACTIVITY_TOOL, DOCUMENTS_TOOL] {
+    for name in [ACCOUNTS_TOOL, ACTIVITY_TOOL, DOCUMENTS_TOOL, LOTS_TOOL] {
         let size = definition_size(&t, name);
         eprintln!("{name}: {size} characters");
         assert!(size < 2_500, "{name} takes {size} characters");
@@ -493,6 +502,77 @@ fn an_unknown_document_type_names_the_known_ones() {
 }
 
 // ---- errors -----------------------------------------------------------------
+
+// ---- wealthfront_tax_lots ---------------------------------------------------
+
+#[test]
+fn closed_lots_are_newest_first_with_totals_over_every_match() {
+    let t = tools();
+    let r = call(&t, LOTS_TOOL, json!({"account": "joint cash account"}));
+    let out = assert_fits(&t, LOTS_TOOL, &r);
+    assert_eq!(out["account"], "Joint Cash Account");
+    assert_eq!(out["status"], "closed");
+    assert_eq!(
+        field(&out["items"], "closed"),
+        ["2026-05-04", "2026-04-10", "2026-04-10"]
+    );
+    assert_eq!(field(&out["items"], "symbol"), ["AAAA", "AAAA", "BBBB"]);
+    assert_eq!(out["cost_basis"], "180.00");
+    assert_eq!(out["proceeds"], "174.50");
+    // The one lot with no gain cell adds nothing to the gain.
+    assert_eq!(out["realized_gain"], "-4.50");
+    assert_eq!(out["unreadable"], 1);
+    assert!(out.get("market_value").is_none(), "omitted, not zero");
+    assert_eq!(
+        t.source().calls(),
+        ["accounts", &format!("tax_lots:{JOINT}:closed")]
+    );
+}
+
+#[test]
+fn lots_narrow_by_symbol_and_window() {
+    let t = tools();
+    let r = call(
+        &t,
+        LOTS_TOOL,
+        json!({"account": JOINT, "symbol": "aaaa", "until": "2026-04-30"}),
+    );
+    let out = assert_fits(&t, LOTS_TOOL, &r);
+    assert_eq!(field(&out["items"], "acquired"), ["2026-03-02"]);
+    assert_eq!(out["realized_gain"], "-10.00");
+}
+
+#[test]
+fn open_lots_carry_their_values_and_date() {
+    let t = tools();
+    let r = call(&t, LOTS_TOOL, json!({"account": JOINT, "status": "open"}));
+    let out = assert_fits(&t, LOTS_TOOL, &r);
+    assert_eq!(out["as_of"], "2026-06-30");
+    assert_eq!(out["market_value"], "305.00");
+    assert_eq!(out["unrealized_gain"], "5.00");
+    assert!(out.get("proceeds").is_none());
+    assert_eq!(field(&out["items"], "symbol"), ["BBBB", "AAAA"]);
+}
+
+#[test]
+fn a_lots_call_needs_a_known_account_and_status() {
+    let t = tools();
+    let r = call(
+        &t,
+        LOTS_TOOL,
+        json!({"account": JOINT, "status": "pending"}),
+    );
+    assert!(err(&r).contains("closed or open"));
+    let r = call(&t, LOTS_TOOL, json!({"account": "Brokerage"}));
+    assert!(err(&r).contains("Joint Cash Account"));
+    assert!(
+        t.source()
+            .calls()
+            .iter()
+            .all(|c| !c.starts_with("tax_lots")),
+        "no export read for a bad call"
+    );
+}
 
 #[test]
 fn a_missing_session_asks_for_the_browser_login_in_a_terminal() {
