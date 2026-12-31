@@ -758,6 +758,11 @@ fn lots_raw_is_refused_with_json_or_every_account() {
             .args(["lots", which, "--raw", "--all-accounts"])
             .assert()
             .code(2);
+        wfr()
+            .args(["-a", "ACCT-XXXX-0001", "lots", which, "--all-accounts"])
+            .assert()
+            .code(2)
+            .stderr(predicate::str::contains("drop -a"));
     }
 }
 

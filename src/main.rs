@@ -139,16 +139,16 @@ enum LotsCmd {
 }
 
 #[derive(clap::Args, Debug)]
-struct LotsArgs {
+pub struct LotsArgs {
     /// Print the export exactly as Wealthfront serves it (CSV).
     /// Refused with `--json`, which is global, so the check is in
     /// `lots::list`, before any read.
     #[arg(long, alias = "csv", conflicts_with = "all_accounts")]
-    raw: bool,
-    /// Every account that holds securities, each lot naming its account
-    /// (`-a` is not read).
+    pub raw: bool,
+    /// Every account but the cash accounts, each lot naming its account.
+    /// A typed `-a` is refused; the configured default is not read.
     #[arg(long)]
-    all_accounts: bool,
+    pub all_accounts: bool,
 }
 
 #[derive(clap::Args, Debug)]
@@ -315,10 +315,12 @@ fn run(cli: &Cli, matches: &clap::ArgMatches) -> Result<(), CliError> {
             commands::documents::download(&ctx, id, output.as_deref())
         }
         Command::Lots(LotsCmd::Closed(a)) => {
-            commands::lots::list(&ctx, commands::lots::Which::Closed, a.raw, a.all_accounts)
+            let typed = typed_account(cli, matches);
+            commands::lots::list(&ctx, commands::lots::Which::Closed, a, typed.as_deref())
         }
         Command::Lots(LotsCmd::Open(a)) => {
-            commands::lots::list(&ctx, commands::lots::Which::Open, a.raw, a.all_accounts)
+            let typed = typed_account(cli, matches);
+            commands::lots::list(&ctx, commands::lots::Which::Open, a, typed.as_deref())
         }
         Command::Api(WfrApiArgs { api: args, raw }) => {
             // Validate before touching the keychain, so a bad method never

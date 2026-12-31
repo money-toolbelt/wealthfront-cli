@@ -681,10 +681,12 @@ schema keeps them apart; the rows are in `items`, as in every family list:
          cost_basis, proceeds?, realized_gain?, market_value?, unrealized_gain?}]}
 ```
 
-`-a <ID>` reads one account; `--all-accounts` reads every account whose
-`all-accounts` `type` is `investment-account` or `stock-portfolio-account`
-(a cash account has no lots), so an IRA's purchases are in the same document
-as a taxable account's sales. `account_type` is the account's `accountType`
+`-a <ID>` reads one account, named by its `ACCB-…` id or its numeric one;
+either way it is looked up in `all-accounts`, and the document names it by
+the `ACCB-…` id with its type. `--all-accounts` reads every account but those
+whose `type` is `cash-account` (a cash account has no lots), so an IRA's
+purchases are in the same document as a taxable account's sales. A `type`
+`wfr` has not seen is read, not skipped. A typed `-a` beside it is refused. `account_type` is the account's `accountType`
 (`JOINT`, `PERSONAL`, `IRA_ROTH_NEW`, ...). Every account is read in full or
 the command fails: a document without an account's lots would read as that
 account having none. An `all-accounts` answer with no record carrying both ids

@@ -30,9 +30,11 @@ pub const OPEN_SCHEMA: &str = "open-tax-lot-list/v1";
 
 pub const ALL_ACCOUNTS: &str = "/api/wealthfront_accounts/all-accounts";
 
-/// The account kinds (`all-accounts` `type`) that hold securities, and so
-/// tax lots. A cash account answers the header alone; it is not read.
-const LOT_HOLDING: [&str; 2] = ["investment-account", "stock-portfolio-account"];
+/// The account kind (`all-accounts` `type`) that holds no securities: a
+/// cash account answers the header alone, so it is not read. Every other
+/// kind is, an unknown or missing one included: a kind Wealthfront adds
+/// later must not drop an account's lots from the document unnoticed.
+const CASH: &str = "cash-account";
 
 /// Which export to read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -170,9 +172,7 @@ pub struct Account {
 
 impl Account {
     fn holds_lots(&self) -> bool {
-        self.family
-            .as_deref()
-            .is_some_and(|f| LOT_HOLDING.contains(&f))
+        self.family.as_deref() != Some(CASH)
     }
 }
 
@@ -206,7 +206,7 @@ fn is_zero(n: &usize) -> bool {
 pub enum Scope {
     /// One account, by its `ACCB-…` id or its numeric one.
     One(String),
-    /// Every account that holds securities.
+    /// Every account but the cash accounts.
     All,
 }
 
@@ -359,17 +359,18 @@ fn route(numeric: &str, which: Which) -> String {
 /// One account's export, as text, by its `ACCB-…` id or its numeric one.
 pub fn fetch(ctx: &Ctx, account: &str, which: Which) -> Result<String, CliError> {
     let wf = ctx.client()?;
-    let numeric = if is_numeric(account) {
-        account.to_string()
-    } else {
-        find(&accounts(&wf.get_json(ALL_ACCOUNTS)?)?, account)?.numeric
-    };
+    let numeric = find(&accounts(&wf.get_json(ALL_ACCOUNTS)?)?, account)?.numeric;
     wf.get_text(&route(&numeric, which))
 }
 
-/// The account `id` names, by its `ACCB-…` id.
+/// The account `id` names, by its `ACCB-…` id or its numeric one: either
+/// way the document names it by the `ACCB-…` id, with its type.
 fn find(list: &[Account], id: &str) -> Result<Account, CliError> {
-    list.iter().find(|a| a.id == id).cloned().ok_or_else(|| {
+    let numeric = is_numeric(id);
+    let hit = list
+        .iter()
+        .find(|a| if numeric { a.numeric == id } else { a.id == id });
+    hit.cloned().ok_or_else(|| {
         CliError::NotFound(format!(
             "account {id} is not in {ALL_ACCOUNTS}; list ids with `wfr accounts list`"
         ))
@@ -381,12 +382,6 @@ fn find(list: &[Account], id: &str) -> Result<Account, CliError> {
 /// missing an account's lots would read as that account having none.
 pub fn read(wf: &Wf, which: Which, scope: &Scope) -> Result<Dto, CliError> {
     let targets: Vec<Account> = match scope {
-        Scope::One(id) if is_numeric(id) => vec![Account {
-            id: id.clone(),
-            numeric: id.clone(),
-            kind: None,
-            family: None,
-        }],
         Scope::One(id) => vec![find(&accounts(&wf.get_json(ALL_ACCOUNTS)?)?, id)?],
         Scope::All => accounts(&wf.get_json(ALL_ACCOUNTS)?)?
             .into_iter()
@@ -415,12 +410,23 @@ pub fn read(wf: &Wf, which: Which, scope: &Scope) -> Result<Dto, CliError> {
     Ok(dto)
 }
 
-pub fn list(ctx: &Ctx, which: Which, raw: bool, all: bool) -> Result<(), CliError> {
-    // `--json` is global, so clap cannot refuse it beside `--raw`: refused
-    // here, before the keychain or the network.
+pub fn list(
+    ctx: &Ctx,
+    which: Which,
+    args: &crate::LotsArgs,
+    typed_account: Option<&str>,
+) -> Result<(), CliError> {
+    let (raw, all) = (args.raw, args.all_accounts);
+    // `--json` and `-a` are global, so clap cannot refuse them beside these
+    // flags: refused here, before the keychain or the network.
     if raw && ctx.json {
         return Err(CliError::Usage(
             "--raw prints the export as served, not JSON: drop --json".into(),
+        ));
+    }
+    if all && typed_account.is_some() {
+        return Err(CliError::Usage(
+            "--all-accounts reads every account: drop -a".into(),
         ));
     }
     let scope = if all {
@@ -444,7 +450,8 @@ pub fn list(ctx: &Ctx, which: Which, raw: bool, all: bool) -> Result<(), CliErro
             which.word(),
         );
     }
-    let value = serde_json::to_value(&dto).unwrap_or_default();
+    let value = serde_json::to_value(&dto)
+        .map_err(|e| CliError::Upstream(format!("encoding the tax lots: {e}")))?;
     if ctx.json {
         output::json(&value);
         return Ok(());
@@ -581,6 +588,18 @@ mod tests {
         assert_eq!(list[1].kind.as_deref(), Some("JOINT"));
         assert!(!list[0].holds_lots() && list[1].holds_lots() && list[2].holds_lots());
         assert_eq!(find(&list, "ACCT-XXXX-0003").unwrap().numeric, "3000003");
+        // A numeric id finds the same account, named by its ACCB-style id.
+        let by_number = find(&list, "3000003").unwrap();
+        assert_eq!(by_number.id, "ACCT-XXXX-0003");
+        assert_eq!(by_number.kind.as_deref(), Some("IRA_ROTH_NEW"));
+        assert!(matches!(find(&list, "3000009"), Err(CliError::NotFound(_))));
+        // An unknown or missing kind is read: only a cash account is not.
+        let unknown = |family: Option<&str>| Account {
+            family: family.map(str::to_string),
+            ..list[1].clone()
+        };
+        assert!(unknown(Some("crypto-account")).holds_lots());
+        assert!(unknown(None).holds_lots());
         assert!(matches!(
             find(&list, "ACCT-XXXX-0009"),
             Err(CliError::NotFound(_))
